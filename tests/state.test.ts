@@ -238,12 +238,12 @@ test("结构版本 3 升到最新：先备份，旧检查点作为连续前缀�
   const legacy = new Database(f.path);
   legacy.exec("ALTER TABLE files DROP COLUMN paused; ALTER TABLE shares DROP COLUMN paused; ALTER TABLE deliveries DROP COLUMN ranges_json; PRAGMA user_version=3"); legacy.close();
   const store = f.reopen();
-  expect(SCHEMA_VERSION).toBe(6);
+  expect(SCHEMA_VERSION).toBe(7);
   expect(store.delivery("account-a", f.file.id)).toMatchObject({ checkpoint: 9007199254740992n, prefixSha256: "a".repeat(64) });
   expect(readdirSync(dirname(f.path)).filter(name => name.includes("backup-v3") && name.endsWith(".sqlite"))).toHaveLength(1);
   const db = new Database(f.path, { readonly: true });
   try {
-    expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(6);
+    expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(7);
     expect(db.query<{ paused: number }, [string]>("SELECT paused FROM files WHERE id=?").get(f.file.id)?.paused).toBe(0);
     expect(db.query<{ ranges: string | null }, [string]>("SELECT ranges_json AS ranges FROM deliveries WHERE file_id=?").get(f.file.id)?.ranges).toBe(null);
   } finally { db.close(); }
@@ -385,8 +385,27 @@ test("结构版本 5 升级：旧分享保留且目标目录为空，迁移后�
   expect(folder.id).not.toBe(f.share.id);
   expect(readdirSync(dirname(f.path)).filter(name => name.includes("backup-v5") && name.endsWith(".sqlite"))).toHaveLength(1);
   const db = new Database(f.path, { readonly: true });
-  try { expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(6); }
+  try { expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(7); }
   finally { db.close(); }
+});
+
+test("结构版本 6 升级：解码已保存的编码目录标识并让分享重新扫描", () => {
+  const f = fixture();
+  const encoded = "AAAAAAAAAAAXJ_2AfAAAAAAA10_VOs";
+  const target = "VOsyntheticFolder000000010";
+  const broken = f.store.accept("account-a", "VOsyntheticShare0000000001", "/fixed-output", "secret-folder", encoded);
+  const scan = f.store.claimScan("account-a", broken.id)!;
+  f.store.queueDirectory(scan, encoded, []);
+  f.store.finishScan(scan, false, "scan_retry_exhausted");
+  f.store.close();
+  const legacy = new Database(f.path); legacy.exec("PRAGMA user_version=6"); legacy.close();
+  const store = f.reopen();
+  expect(store.share("account-a", broken.id)).toMatchObject({ targetId: target, scanStatus: "pending", lastError: null, requestedRevision: 1n, attemptedRevision: 0n });
+  expect(store.share("account-a", f.share.id).targetId).toBe("");
+  expect(readdirSync(dirname(f.path)).filter(name => name.includes("backup-v6") && name.endsWith(".sqlite"))).toHaveLength(1);
+  const renewed = store.claimScan("account-a", broken.id)!;
+  expect(renewed.revision).toBe(1n);
+  expect(store.nextDirectory(renewed)).toBeNull();
 });
 
 test("单项暂停：暂停文件与分享、调度跳过暂停项、继续分享清除文件标记、已完成文件忽略、全部开始不改变取消", () => {

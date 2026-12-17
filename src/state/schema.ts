@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 export const APPLICATION_ID = 0x504b444c;
 const scanProgressSchema = `
 CREATE TABLE scan_directories(scan_id TEXT NOT NULL REFERENCES scans(id), remote_id TEXT NOT NULL, path_json TEXT NOT NULL,
@@ -49,6 +49,7 @@ INSERT INTO shares_v6(id,account_id,remote_id,target_id,output_root,directory,se
 DROP TABLE shares;
 ALTER TABLE shares_v6 RENAME TO shares;
 `;
+// 版本 7：修复此前保存的分享链接编码目录 ID（数据修复在 Store.repairShareTargets 中执行，无结构变化）。
 export const schema = `
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 INSERT INTO metadata VALUES('backup_review_required', '0');

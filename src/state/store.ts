@@ -7,6 +7,7 @@ import { CHUNK_SIZE, parseRanges, persistedBytes, rangesValid, serializeRanges, 
 import { aggregateCounts, assertTransition, canResume, type Counts, type FileState, type Pause, type PauseReason } from "./model";
 import type { FileIdentity } from "../platform/types";
 import type { CreationEvidence } from "../pikpak/ownership";
+import { decodeSharePath } from "../share-link";
 
 export type Share = { id: string; accountId: string; remoteId: string; targetId: string; outputRoot: string; secretRef: string;
   requestedRevision: bigint; attemptedRevision: bigint; cancelled: boolean; scanStatus: "pending" | "active" | "complete" | "failed"; lastError: string | null };
@@ -82,6 +83,7 @@ export class Store {
             if (version <= 3n) this.db.exec(migrationFrom3);
             if (version <= 4n) this.db.exec(migrationFrom4);
             if (version <= 5n) this.db.exec(migrationFrom5);
+            if (version <= 6n) this.repairShareTargets();
             this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
           })();
         } else if (version !== BigInt(SCHEMA_VERSION)) throw new AppError("state_unavailable");
@@ -95,6 +97,22 @@ export class Store {
   }
   close(): void { this.db.close(); }
   snapshot(): Uint8Array { return this.db.serialize(); }
+  // 版本 7：此前版本可能把分享链接里的编码目录段原样写进 target_id；解码修复并作废这些分享的扫描进度，
+  // 让它们在下次启动时按正确目录重新扫描。与已有任务冲突时跳过，不破坏唯一约束。
+  private repairShareTargets(): void {
+    const rows = this.all<{ id: string; accountId: string; remoteId: string; targetId: string }>(
+      "SELECT id, account_id AS accountId, remote_id AS remoteId, target_id AS targetId FROM shares WHERE target_id<>''");
+    for (const row of rows) {
+      if (row.targetId.length === row.remoteId.length) continue;
+      const decoded = decodeSharePath(row.remoteId, row.targetId);
+      if (!decoded || decoded === row.targetId) continue;
+      if (this.get("SELECT id FROM shares WHERE account_id=? AND remote_id=? AND target_id=? AND id<>?", row.accountId, row.remoteId, decoded, row.id)) continue;
+      this.run("UPDATE shares SET target_id=?,scan_status='pending',last_error=NULL,attempted_revision=0 WHERE id=?", decoded, row.id);
+      const scans = "SELECT id FROM scans WHERE share_id=?";
+      for (const table of ["scan_directories", "scan_pages", "scan_issues", "scan_files"]) this.run(`DELETE FROM ${table} WHERE scan_id IN (${scans})`, row.id);
+      this.run("DELETE FROM scans WHERE share_id=?", row.id);
+    }
+  }
   private scalar(sql: string): bigint { return (this.db.query(sql).values()[0]?.[0] ?? 0n) as bigint; }
   private get<T>(sql: string, ...bindings: SQLQueryBindings[]): T | null { return this.db.query<T, SQLQueryBindings[]>(sql).get(...bindings); }
   private all<T>(sql: string, ...bindings: SQLQueryBindings[]): T[] { return this.db.query<T, SQLQueryBindings[]>(sql).all(...bindings); }

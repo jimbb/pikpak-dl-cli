@@ -1,23 +1,9 @@
+import { decodeSharePath } from "../share-link";
+
 // targetId：链接第二段起的目录 ID（/s/<分享ID>/<目录路径>），缺省表示整个分享。
 export type ShareInput = { shareId: string; passCode: string; targetId?: string };
 export type ParseResult = { shares: ShareInput[]; issues: Array<"input_too_large" | "ambiguous_code" | "unsupported_link"> };
 type Link = { start: number; end: number; raw: string; shareId: string; targetId?: string; codes: string[] };
-const SHARE_ID = /^[A-Za-z0-9_-]{1,128}$/;
-// 分享链接里分享 ID 之后的目录路径段由 PikPak 网页版把目录 ID 与分享 ID 异或编码：
-// xor(base64url(id.slice(0, -2)), base64url(shareId.slice(0, -2))) + id.slice(-2) + "_" + id.slice(0, 3)。
-// 与分享 ID 等长的段是未编码的原始目录 ID，原样返回；更长的段解码后返回目录 ID（常见为最后一层目录）。
-function decodeSharePath(shareId: string, segment: string): string | null {
-  if (!SHARE_ID.test(shareId) || !SHARE_ID.test(segment)) return null;
-  if (segment.length === shareId.length) return segment;
-  if (segment.length < 7 || shareId.length < 2) return null;
-  const head = segment.slice(0, -6), mask = shareId.slice(0, -2);
-  let bytes: Buffer, key: Buffer;
-  try { bytes = Buffer.from(head, "base64url"); key = Buffer.from(mask, "base64url"); } catch { return null; }
-  if (!bytes.length || bytes.length !== key.length) return null;
-  const decoded = Buffer.from(bytes.map((value, index) => value ^ key[index]!)).toString("base64url") + segment.slice(-6, -4);
-  if (decoded.length !== shareId.length || !SHARE_ID.test(decoded) || segment.slice(-4) !== `_${decoded.slice(0, 3)}`) return null;
-  return decoded;
-}
 const trimPresentation = (value: string) => value.replace(/[，。；、）】》」\]),.;!！？?]+$/u, "");
 
 // 提取码的标注（support-multilingual-share-text 决策 1）：PikPak 网页版与 Android 应用各语言复制文本里的写法，
