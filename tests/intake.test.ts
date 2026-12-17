@@ -82,16 +82,18 @@ test("同一分享的不同目录链接分别接收，重复复制合并，部�
   }, delete: async (key: string) => { values.delete(key); } };
   try {
     const receiver = new IntakeReceiver(store, secrets, "account", "/fixed");
-    const alpha = `${first}/folder-a`, beta = `${first}/folder-b`;
+    const base = "https://mypikpak.com/s/VOsyntheticShare0000000001";
+    const alpha = `${base}/58LfG-71N8xmVufqAAAAABAA00_syn`, beta = `${base}/58LfG-71N8xmVufqAAAAACAA00_syn`;
     const snapshot = { sequence: "1", text: `${alpha}\n${beta}` };
     const partial = await receiver.receive(snapshot);
     expect(partial.ids).toHaveLength(1); expect(partial.failure).not.toBe(null);
-    expect(store.shares("account").map(share => share.targetId)).toEqual(["folder-a"]);
+    expect(store.shares("account").map(share => share.targetId)).toEqual(["synthTarget000000000010000"]);
     const remainder = await receiver.receive(snapshot);
     expect(remainder.ids).toHaveLength(1); expect(remainder.failure).toBe(null);
     const shares = store.shares("account");
     expect(shares.map(share => ({ remoteId: share.remoteId, targetId: share.targetId }))).toEqual([
-      { remoteId: "synthetic-one", targetId: "folder-a" }, { remoteId: "synthetic-one", targetId: "folder-b" }]);
+      { remoteId: "VOsyntheticShare0000000001", targetId: "synthTarget000000000010000" },
+      { remoteId: "VOsyntheticShare0000000001", targetId: "synthTarget000000000020000" }]);
     expect(shares[0]!.id).not.toBe(shares[1]!.id);
     // 再次复制同目录链接只递增原任务版本，不新建任务；一份文本中同一目录链接只接收一次。
     const repeated = await receiver.receive({ sequence: "2", text: `${alpha}\n${alpha}` });

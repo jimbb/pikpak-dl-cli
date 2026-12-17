@@ -1,7 +1,23 @@
-// targetId：链接第二段的目录 ID（/s/<分享ID>/<目录ID>），缺省表示整个分享。
+// targetId：链接第二段起的目录 ID（/s/<分享ID>/<目录路径>），缺省表示整个分享。
 export type ShareInput = { shareId: string; passCode: string; targetId?: string };
 export type ParseResult = { shares: ShareInput[]; issues: Array<"input_too_large" | "ambiguous_code" | "unsupported_link"> };
 type Link = { start: number; end: number; raw: string; shareId: string; targetId?: string; codes: string[] };
+const SHARE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+// 分享链接里分享 ID 之后的目录路径段由 PikPak 网页版把目录 ID 与分享 ID 异或编码：
+// xor(base64url(id.slice(0, -2)), base64url(shareId.slice(0, -2))) + id.slice(-2) + "_" + id.slice(0, 3)。
+// 与分享 ID 等长的段是未编码的原始目录 ID，原样返回；更长的段解码后返回目录 ID（常见为最后一层目录）。
+function decodeSharePath(shareId: string, segment: string): string | null {
+  if (!SHARE_ID.test(shareId) || !SHARE_ID.test(segment)) return null;
+  if (segment.length === shareId.length) return segment;
+  if (segment.length < 7 || shareId.length < 2) return null;
+  const head = segment.slice(0, -6), mask = shareId.slice(0, -2);
+  let bytes: Buffer, key: Buffer;
+  try { bytes = Buffer.from(head, "base64url"); key = Buffer.from(mask, "base64url"); } catch { return null; }
+  if (!bytes.length || bytes.length !== key.length) return null;
+  const decoded = Buffer.from(bytes.map((value, index) => value ^ key[index]!)).toString("base64url") + segment.slice(-6, -4);
+  if (decoded.length !== shareId.length || !SHARE_ID.test(decoded) || segment.slice(-4) !== `_${decoded.slice(0, 3)}`) return null;
+  return decoded;
+}
 const trimPresentation = (value: string) => value.replace(/[，。；、）】》」\]),.;!！？?]+$/u, "");
 
 // 提取码的标注（support-multilingual-share-text 决策 1）：PikPak 网页版与 Android 应用各语言复制文本里的写法，
@@ -94,14 +110,19 @@ export function parseShares(input: string): ParseResult {
       const raw = trimPresentation(match[0]);
       let url: URL;
       try { url = new URL(raw); } catch { continue; }
-      const path = /^\/s\/([A-Za-z0-9_-]{1,128})(?:\/([A-Za-z0-9_-]{1,128}))?\/?$/.exec(url.pathname);
+      const path = /^\/s\/([A-Za-z0-9_-]{1,128})((?:\/[A-Za-z0-9_-]{1,128})*)\/?$/.exec(url.pathname);
       if (url.origin !== "https://mypikpak.com" || url.username || url.password || !path?.[1]) {
         if (url.hostname === "mypikpak.com") result.issues.push("unsupported_link");
         continue;
       }
+      const shareId = path[1];
+      const segments = path[2] ? path[2].slice(1).split("/") : [];
+      const targets = segments.map(segment => decodeSharePath(shareId, segment));
+      if (targets.some(target => target === null)) { result.issues.push("unsupported_link"); continue; }
+      const targetId = targets.at(-1) ?? undefined;
       const queryCodes = ["pwd", "password", "passcode", "pass_code"].flatMap(key => url.searchParams.getAll(key));
-      links.push({ start: match.index, end: match.index + match[0].length, raw: match[0], shareId: path[1],
-        ...(path[2] ? { targetId: path[2] } : {}), codes: queryCodes });
+      links.push({ start: match.index, end: match.index + match[0].length, raw: match[0], shareId,
+        ...(targetId ? { targetId } : {}), codes: queryCodes });
     }
     if (!links.length) continue;
     const withoutUrls = block.replace(/https?:\/\/[^\s<>"'，。；、（）【】《》「」『』]+/gi, " ");
