@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 export const APPLICATION_ID = 0x504b444c;
 const scanProgressSchema = `
 CREATE TABLE scan_directories(scan_id TEXT NOT NULL REFERENCES scans(id), remote_id TEXT NOT NULL, path_json TEXT NOT NULL,
@@ -30,13 +30,11 @@ ${localPathSchema}`;
 export const migrationFrom3 = "ALTER TABLE deliveries ADD COLUMN ranges_json TEXT;";
 // 版本 5：文件与分享的单项暂停（add-task-controls 决策 2）。
 export const migrationFrom4 = "ALTER TABLE files ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)); ALTER TABLE shares ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1));";
-export const schema = `
-CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-INSERT INTO metadata VALUES('backup_review_required', '0');
-CREATE TABLE accounts(id TEXT PRIMARY KEY, session_ref TEXT, created_at INTEGER NOT NULL) STRICT;
-CREATE TABLE config(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-CREATE TABLE shares(
+// 版本 6：分享链接中的目标目录（support-folder-share-links）。旧任务的目录为空字符串，保持原有行为。
+export const migrationFrom5 = `
+CREATE TABLE shares_v6(
   id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), remote_id TEXT NOT NULL,
+  target_id TEXT NOT NULL DEFAULT '',
   output_root TEXT NOT NULL, directory TEXT, secret_ref TEXT NOT NULL,
   requested_revision INTEGER NOT NULL DEFAULT 1 CHECK(requested_revision > 0),
   attempted_revision INTEGER NOT NULL DEFAULT 0 CHECK(attempted_revision >= 0 AND attempted_revision <= requested_revision),
@@ -44,7 +42,29 @@ CREATE TABLE shares(
   scan_status TEXT NOT NULL DEFAULT 'pending' CHECK(scan_status IN ('pending','active','complete','failed')),
   created_at INTEGER NOT NULL, last_error TEXT, root_volume TEXT, root_identity TEXT, title TEXT,
   paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
-  UNIQUE(account_id,remote_id), UNIQUE(id,account_id)
+  UNIQUE(account_id,remote_id,target_id), UNIQUE(id,account_id)
+) STRICT;
+INSERT INTO shares_v6(id,account_id,remote_id,target_id,output_root,directory,secret_ref,requested_revision,attempted_revision,cancelled,scan_status,created_at,last_error,root_volume,root_identity,title,paused)
+  SELECT id,account_id,remote_id,'',output_root,directory,secret_ref,requested_revision,attempted_revision,cancelled,scan_status,created_at,last_error,root_volume,root_identity,title,paused FROM shares;
+DROP TABLE shares;
+ALTER TABLE shares_v6 RENAME TO shares;
+`;
+export const schema = `
+CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+INSERT INTO metadata VALUES('backup_review_required', '0');
+CREATE TABLE accounts(id TEXT PRIMARY KEY, session_ref TEXT, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE config(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+CREATE TABLE shares(
+  id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), remote_id TEXT NOT NULL,
+  target_id TEXT NOT NULL DEFAULT '',
+  output_root TEXT NOT NULL, directory TEXT, secret_ref TEXT NOT NULL,
+  requested_revision INTEGER NOT NULL DEFAULT 1 CHECK(requested_revision > 0),
+  attempted_revision INTEGER NOT NULL DEFAULT 0 CHECK(attempted_revision >= 0 AND attempted_revision <= requested_revision),
+  cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0,1)),
+  scan_status TEXT NOT NULL DEFAULT 'pending' CHECK(scan_status IN ('pending','active','complete','failed')),
+  created_at INTEGER NOT NULL, last_error TEXT, root_volume TEXT, root_identity TEXT, title TEXT,
+  paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+  UNIQUE(account_id,remote_id,target_id), UNIQUE(id,account_id)
 ) STRICT;
 CREATE TABLE scans(
   id TEXT PRIMARY KEY, share_id TEXT NOT NULL, account_id TEXT NOT NULL,

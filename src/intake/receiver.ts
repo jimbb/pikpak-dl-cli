@@ -6,6 +6,8 @@ import { AppError } from "../errors";
 
 export type IntakeResult = { ids: string[]; issues: string[]; failure: "credentials" | "database" | null };
 const failureOf = (error: unknown): "credentials" | "database" => error instanceof AppError && error.code === "credentials_unavailable" ? "credentials" : "database";
+// 部分接收的去重键：同一分享指向不同目录的链接是不同任务。
+const shareKey = (share: ShareInput): string => `${share.shareId}\u0000${share.targetId ?? ""}`;
 
 export class IntakeReceiver {
   private acceptedSequence: string | null = null;
@@ -17,7 +19,7 @@ export class IntakeReceiver {
   setOutputRoot(outputRoot: string): void { this.outputRoot = outputRoot; }
   private async accept(share: ShareInput): Promise<string> {
     const received = await acceptShare(this.store, this.secrets, { accountId: this.accountId, shareId: share.shareId,
-      passCode: share.passCode, outputRoot: this.outputRoot });
+      passCode: share.passCode, outputRoot: this.outputRoot, ...(share.targetId ? { targetId: share.targetId } : {}) });
     return received.share.id;
   }
   // 开始监听时剪贴板中已有的内容：只记下这次复制事件，不接收；之后序号变化才是新的复制事件。
@@ -31,8 +33,9 @@ export class IntakeReceiver {
     const ids: string[] = [];
     // 每个分享均先持久化再确认；失败时不推进整个快照游标。
     for (const share of parsed.shares) {
-      if (this.partialShares.has(share.shareId)) continue;
-      try { ids.push(await this.accept(share)); this.partialShares.add(share.shareId); }
+      const key = shareKey(share);
+      if (this.partialShares.has(key)) continue;
+      try { ids.push(await this.accept(share)); this.partialShares.add(key); }
       catch (error) { return { ids, issues: parsed.issues, failure: failureOf(error) }; }
     }
     this.acceptedSequence = snapshot.sequence;
@@ -54,7 +57,8 @@ export class IntakeReceiver {
     if (!/^[A-Za-z0-9]{1,32}$/.test(value)) throw new AppError("invalid_input");
     const share = this.store.share(this.accountId, id);
     try {
-      await acceptShare(this.store, this.secrets, { accountId: this.accountId, shareId: share.remoteId, passCode: value, outputRoot: share.outputRoot });
+      await acceptShare(this.store, this.secrets, { accountId: this.accountId, shareId: share.remoteId, passCode: value,
+        outputRoot: share.outputRoot, ...(share.targetId ? { targetId: share.targetId } : {}) });
       return { ids: [share.id], issues: [], failure: null };
     } catch (error) { return { ids: [], issues: [], failure: failureOf(error) }; }
   }

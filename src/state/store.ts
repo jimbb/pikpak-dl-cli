@@ -1,14 +1,14 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../errors";
-import { APPLICATION_ID, SCHEMA_VERSION, schema, migrationFrom1, migrationFrom2, migrationFrom3, migrationFrom4 } from "./schema";
+import { APPLICATION_ID, SCHEMA_VERSION, schema, migrationFrom1, migrationFrom2, migrationFrom3, migrationFrom4, migrationFrom5 } from "./schema";
 import { migrationBackup } from "./migration-backup";
 import { CHUNK_SIZE, parseRanges, persistedBytes, rangesValid, serializeRanges, type RangeCheckpoint } from "./ranges";
 import { aggregateCounts, assertTransition, canResume, type Counts, type FileState, type Pause, type PauseReason } from "./model";
 import type { FileIdentity } from "../platform/types";
 import type { CreationEvidence } from "../pikpak/ownership";
 
-export type Share = { id: string; accountId: string; remoteId: string; outputRoot: string; secretRef: string;
+export type Share = { id: string; accountId: string; remoteId: string; targetId: string; outputRoot: string; secretRef: string;
   requestedRevision: bigint; attemptedRevision: bigint; cancelled: boolean; scanStatus: "pending" | "active" | "complete" | "failed"; lastError: string | null };
 export type FileRecord = { id: string; accountId: string; shareId: string; sourceId: string; gcid: string; size: bigint;
   relativePath: string; state: FileState; retries: bigint; cancelled: boolean; lastError: string | null };
@@ -37,7 +37,7 @@ export type FileView = Pick<FileRecord, "id" | "shareId" | "relativePath" | "siz
   & { checkpoint: bigint; copyState: CopyRecord["state"] | null; paused: boolean };
 type ShareRow = Omit<Share, "cancelled"> & { cancelled: bigint };
 type FileRow = Omit<FileRecord, "size" | "cancelled"> & { size: string; cancelled: bigint };
-const shareColumns = "id, account_id AS accountId, remote_id AS remoteId, output_root AS outputRoot, secret_ref AS secretRef, requested_revision AS requestedRevision, attempted_revision AS attemptedRevision, cancelled, scan_status AS scanStatus, last_error AS lastError";
+const shareColumns = "id, account_id AS accountId, remote_id AS remoteId, target_id AS targetId, output_root AS outputRoot, secret_ref AS secretRef, requested_revision AS requestedRevision, attempted_revision AS attemptedRevision, cancelled, scan_status AS scanStatus, last_error AS lastError";
 const fileColumns = "id, account_id AS accountId, share_id AS shareId, source_id AS sourceId, gcid, size, relative_path AS relativePath, state, retries, cancelled, last_error AS lastError";
 const fileValue = (row: FileRow): FileRecord => ({ ...row, size: BigInt(row.size), cancelled: row.cancelled === 1n });
 const timestamp = () => BigInt(Date.now());
@@ -81,6 +81,7 @@ export class Store {
             if (version <= 2n) this.db.exec(migrationFrom2);
             if (version <= 3n) this.db.exec(migrationFrom3);
             if (version <= 4n) this.db.exec(migrationFrom4);
+            if (version <= 5n) this.db.exec(migrationFrom5);
             this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
           })();
         } else if (version !== BigInt(SCHEMA_VERSION)) throw new AppError("state_unavailable");
@@ -248,19 +249,19 @@ export class Store {
     return this.all<ShareRow>(`SELECT ${shareColumns} FROM shares WHERE account_id=? ORDER BY created_at,id`, accountId)
       .map(row => ({ ...row, cancelled: row.cancelled === 1n }));
   }
-  findShare(accountId: string, remoteId: string): Share | null {
-    const row = this.get<{ id: string }>("SELECT id FROM shares WHERE account_id=? AND remote_id=?", accountId, remoteId);
+  findShare(accountId: string, remoteId: string, targetId = ""): Share | null {
+    const row = this.get<{ id: string }>("SELECT id FROM shares WHERE account_id=? AND remote_id=? AND target_id=?", accountId, remoteId, targetId);
     return row ? this.share(accountId, row.id) : null;
   }
-  accept(accountId: string, remoteId: string, outputRoot: string, secretRef: string): Share {
-    if (!remoteId || !outputRoot || !secretRef) throw new AppError("invalid_input");
+  accept(accountId: string, remoteId: string, outputRoot: string, secretRef: string, targetId = ""): Share {
+    if (!remoteId || !outputRoot || !secretRef || (targetId && !/^[A-Za-z0-9_-]{1,128}$/.test(targetId))) throw new AppError("invalid_input");
     return this.transaction(() => {
-      this.run(`INSERT INTO shares(id,account_id,remote_id,output_root,secret_ref,created_at) VALUES(?,?,?,?,?,?)
-        ON CONFLICT(account_id,remote_id) DO UPDATE SET secret_ref=excluded.secret_ref,
+      this.run(`INSERT INTO shares(id,account_id,remote_id,target_id,output_root,secret_ref,created_at) VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(account_id,remote_id,target_id) DO UPDATE SET secret_ref=excluded.secret_ref,
           requested_revision=shares.requested_revision+1,
           scan_status=CASE WHEN shares.scan_status='active' THEN 'active' ELSE 'pending' END,last_error=NULL`,
-      identifier("s"), accountId, remoteId, outputRoot, secretRef, timestamp());
-      const row = this.get<{ id: string }>("SELECT id FROM shares WHERE account_id=? AND remote_id=?", accountId, remoteId)!;
+      identifier("s"), accountId, remoteId, targetId, outputRoot, secretRef, timestamp());
+      const row = this.get<{ id: string }>("SELECT id FROM shares WHERE account_id=? AND remote_id=? AND target_id=?", accountId, remoteId, targetId)!;
       this.run("UPDATE files SET state='ready',last_error=NULL WHERE share_id=? AND cancelled=0 AND state IN ('failed','needs_attention') AND last_error='access_required'", row.id);
       return this.share(accountId, row.id);
     });

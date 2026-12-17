@@ -1,6 +1,7 @@
-export type ShareInput = { shareId: string; passCode: string };
+// targetId：链接第二段的目录 ID（/s/<分享ID>/<目录ID>），缺省表示整个分享。
+export type ShareInput = { shareId: string; passCode: string; targetId?: string };
 export type ParseResult = { shares: ShareInput[]; issues: Array<"input_too_large" | "ambiguous_code" | "unsupported_link"> };
-type Link = { start: number; end: number; raw: string; shareId: string; codes: string[] };
+type Link = { start: number; end: number; raw: string; shareId: string; targetId?: string; codes: string[] };
 const trimPresentation = (value: string) => value.replace(/[，。；、）】》」\]),.;!！？?]+$/u, "");
 
 // 提取码的标注（support-multilingual-share-text 决策 1）：PikPak 网页版与 Android 应用各语言复制文本里的写法，
@@ -93,13 +94,14 @@ export function parseShares(input: string): ParseResult {
       const raw = trimPresentation(match[0]);
       let url: URL;
       try { url = new URL(raw); } catch { continue; }
-      const path = /^\/s\/([A-Za-z0-9_-]{1,128})\/?$/.exec(url.pathname);
+      const path = /^\/s\/([A-Za-z0-9_-]{1,128})(?:\/([A-Za-z0-9_-]{1,128}))?\/?$/.exec(url.pathname);
       if (url.origin !== "https://mypikpak.com" || url.username || url.password || !path?.[1]) {
         if (url.hostname === "mypikpak.com") result.issues.push("unsupported_link");
         continue;
       }
       const queryCodes = ["pwd", "password", "passcode", "pass_code"].flatMap(key => url.searchParams.getAll(key));
-      links.push({ start: match.index, end: match.index + match[0].length, raw: match[0], shareId: path[1], codes: queryCodes });
+      links.push({ start: match.index, end: match.index + match[0].length, raw: match[0], shareId: path[1],
+        ...(path[2] ? { targetId: path[2] } : {}), codes: queryCodes });
     }
     if (!links.length) continue;
     const withoutUrls = block.replace(/https?:\/\/[^\s<>"'，。；、（）【】《》「」『』]+/gi, " ");
@@ -110,7 +112,7 @@ export function parseShares(input: string): ParseResult {
       const link = links[0]!;
       const passCode = uniqueCode([...link.codes, ...codes(withoutUrls)]);
       if (passCode === null) result.issues.push("ambiguous_code");
-      else result.shares.push({ shareId: link.shareId, passCode });
+      else result.shares.push(link.targetId ? { shareId: link.shareId, targetId: link.targetId, passCode } : { shareId: link.shareId, passCode });
       continue;
     }
     const externalCodes = codes(withoutUrls);
@@ -130,20 +132,30 @@ export function parseShares(input: string): ParseResult {
     if (externalCodes.length && !linePairs && (prefixCodes.length || segments.some((values, index) => !values.length && !links[index]!.codes.length))) {
       result.issues.push("ambiguous_code"); continue;
     }
-    const paired = links.map((link, index) => ({ shareId: link.shareId,
+    const paired = links.map((link, index) => ({ shareId: link.shareId, ...(link.targetId ? { targetId: link.targetId } : {}),
       passCode: uniqueCode([...link.codes, ...(linePairs ? ownLineCodes[index]! : segments[index]!)]) }));
     if (paired.some(value => value.passCode === null)) { result.issues.push("ambiguous_code"); continue; }
-    for (const item of paired) result.shares.push({ shareId: item.shareId, passCode: item.passCode! });
+    for (const item of paired) result.shares.push(item.targetId ? { shareId: item.shareId, targetId: item.targetId, passCode: item.passCode! }
+      : { shareId: item.shareId, passCode: item.passCode! });
   }
-  // 同一份输入中同一分享出现矛盾访问码时不按文本顺序猜测。
-  const grouped = new Map<string, Set<string>>();
+  // 同一份输入中同一分享出现矛盾访问码时不按文本顺序猜测；同一分享的不同目录是不同请求，完全相同的分享与目录组合去重。
+  const grouped = new Map<string, { passCodes: Set<string>; links: ShareInput[] }>();
   for (const item of result.shares) {
-    const group = grouped.get(item.shareId) ?? new Set(); group.add(item.passCode); grouped.set(item.shareId, group);
+    const group = grouped.get(item.shareId) ?? { passCodes: new Set<string>(), links: [] };
+    group.passCodes.add(item.passCode); group.links.push(item); grouped.set(item.shareId, group);
   }
-  result.shares = [...grouped].flatMap(([shareId, values]) => {
-    if (values.size > 1) { result.issues.push("ambiguous_code"); return []; }
-    return [{ shareId, passCode: [...values][0]! }];
-  });
+  result.shares = [];
+  for (const [shareId, group] of grouped) {
+    if (group.passCodes.size > 1) { result.issues.push("ambiguous_code"); continue; }
+    const passCode = [...group.passCodes][0]!;
+    const seen = new Set<string>();
+    for (const item of group.links) {
+      const key = item.targetId ?? "";
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.shares.push(item.targetId ? { shareId, targetId: item.targetId, passCode } : { shareId, passCode });
+    }
+  }
   result.issues = [...new Set(result.issues)];
   return result;
 }

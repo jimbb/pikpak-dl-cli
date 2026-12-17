@@ -64,6 +64,25 @@ test("数据库提交失败保留原资料，活动扫描及未知操作持有�
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("同一分享的不同目录各自保存访问资料，更新一个目录不影响另一个", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pikpak-access-test-")); const path = join(dir, "db.sqlite");
+  const store = new Store(path); store.ensureAccount(input.accountId);
+  const secrets = new FakeSecrets();
+  try {
+    const root = await acceptShare(store, secrets, input);
+    const folder = await acceptShare(store, secrets, { ...input, targetId: "folder" });
+    expect(folder.share.id).not.toBe(root.share.id);
+    expect(folder.share.targetId).toBe("folder");
+    expect(folder.share.secretRef).not.toBe(root.share.secretRef);
+    const updated = await acceptShare(store, secrets, { ...input, targetId: "folder", passCode: "replacement" });
+    expect(updated.share.id).toBe(folder.share.id);
+    expect(updated.share.requestedRevision).toBe(2n);
+    expect(await collectShareAccess(store, secrets, root.share.secretRef)).toBe(false);
+    expect(await collectShareAccess(store, secrets, folder.share.secretRef)).toBe(true);
+    expect(store.share(input.accountId, root.share.id).secretRef).toBe(root.share.secretRef);
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("提交后的清理失败不撤销接收，秘密丢失和身份错配不能换用其他资料", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pikpak-access-test-")); const store = new Store(join(dir, "db.sqlite"));
   store.ensureAccount(input.accountId); const secrets = new FakeSecrets();

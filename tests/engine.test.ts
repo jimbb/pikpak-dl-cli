@@ -31,6 +31,19 @@ test.if(nativeFiles)("分享总大小大于容量，逐文件转存、交付、�
   } finally { await f.close(); }
 });
 
+test.if(nativeFiles)("指向分享目录的链接只扫描并下载该目录中的文件，相对路径从目录内容开始", async () => {
+  const f = await fixture(); const signal = new AbortController().signal;
+  try {
+    f.store.cancel("account", f.share.id);
+    const { share } = await acceptShare(f.store, f.secrets, { accountId: "account", shareId: "share", passCode: "demo", outputRoot: f.root, targetId: "folder" });
+    for (let i = 0; i < 10 && await advance(f.engine, signal); i++) {}
+    const files = f.store.files("account", share.id);
+    expect(files.map(file => file.sourceId)).toEqual(["source-1"]);
+    expect(f.store.summary("account", share.id)).toMatchObject({ status: "completed", total: 1, completed: 1 });
+    expect(await readFile(f.store.delivery("account", files[0]!.id)!.targetPath)).toEqual(f.sources[1]!.bytes);
+  } finally { await f.close(); }
+});
+
 test.if(nativeFiles)("步骤不扫描；扫描在认证、任务库暂停与限流期间等待，在用户暂停与下载相关的暂停期间照常进行", async () => {
   const f = await fixture(); const signal = new AbortController().signal; let requests = 0;
   const engine = new Engine(f.store, f.secrets, new Drive({ request: async (account, path, init = {}, before) => { requests++; return f.api.request(account, path, init, before); } }, "account"),

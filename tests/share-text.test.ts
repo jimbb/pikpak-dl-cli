@@ -67,6 +67,22 @@ test("只有链接与单独一行的提取码时识别该提取码", () => {
   expect(parseShares(`${link}?pwd=abcd\n\nw2k9`).issues).toEqual(["ambiguous_code"]);
 });
 
+test("指向分享中目录的链接保留分享与目标目录，不同目录分别保留，重复组合去重", () => {
+  const folder = "VPfolder_01";
+  const target = "AAAAAADSo7sXj04cKgDPUDHqo2_VP4";
+  expect(parseShares(`${link}/${target}`)).toEqual({ shares: [{ shareId: "VOsynthetic01", targetId: target, passCode: "" }], issues: [] });
+  expect(parseShares(`链接：${link}/${target}/?pwd=w2k9`)).toEqual({ shares: [{ shareId: "VOsynthetic01", targetId: target, passCode: "w2k9" }], issues: [] });
+  expect(parseShares(`密码：w2k9\n${link}/${folder}`)).toEqual({ shares: [{ shareId: "VOsynthetic01", targetId: folder, passCode: "w2k9" }], issues: [] });
+  expect(parseShares(`${link}/${folder}\n${link}/${target}\n${link}/${folder}`).shares).toEqual([
+    { shareId: "VOsynthetic01", targetId: folder, passCode: "" }, { shareId: "VOsynthetic01", targetId: target, passCode: "" }]);
+  expect(parseShares(`${link}\n${link}/${folder}`).shares).toEqual([
+    { shareId: "VOsynthetic01", passCode: "" }, { shareId: "VOsynthetic01", targetId: folder, passCode: "" }]);
+  expect(parseShares(`${link}/${folder} 密码 w2k9\n${link}/${target} 密码 test`).issues).toEqual(["ambiguous_code"]);
+  expect(parseShares(`${link}/${folder}/extra`)).toEqual({ shares: [], issues: ["unsupported_link"] });
+  expect(parseShares(`${link}/${folder}.bad`)).toEqual({ shares: [], issues: ["unsupported_link"] });
+  expect(parseShares(`${link}//${folder}`)).toEqual({ shares: [], issues: ["unsupported_link"] });
+});
+
 test("不是提取码的密码不会被当成提取码：解压、账号、保险箱与 Wi-Fi 密码，以及普通单词", () => {
   expect(parseShares(`${link}\n提取码：w2k9\n解压密码：www.example.com`).shares).toEqual(share("w2k9"));
   expect(parseShares(`${link}\n密码：w2k9\n压缩包密码：zip123`).shares).toEqual(share("w2k9"));

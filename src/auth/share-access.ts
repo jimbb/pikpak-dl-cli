@@ -25,15 +25,16 @@ export async function collectShareAccess(store: Store, secrets: SecretStore, ref
   return true;
 }
 
-export async function acceptShare(store: Store, secrets: SecretStore, input: Omit<ShareAccess, "version"> & { outputRoot: string }) {
+export async function acceptShare(store: Store, secrets: SecretStore, input: Omit<ShareAccess, "version"> & { outputRoot: string; targetId?: string }) {
   const reference = `share.${randomUUID()}`;
-  const old = store.findShare(input.accountId, input.shareId)?.secretRef;
+  const targetId = input.targetId ?? "";
+  const old = store.findShare(input.accountId, input.shareId, targetId)?.secretRef;
   const record: ShareAccess = { version: 1, accountId: input.accountId, shareId: input.shareId, passCode: input.passCode };
   // 写入失败时新值也可能已经保存；没有 DB 引用时只能按精确的新引用回收。
   let committed = false;
   try {
     await secrets.set(reference, JSON.stringify(record));
-    const share = store.accept(input.accountId, input.shareId, input.outputRoot, reference);
+    const share = store.accept(input.accountId, input.shareId, input.outputRoot, reference, targetId);
     committed = true;
     let cleanupPending = false;
     if (old) {

@@ -72,6 +72,36 @@ test("轮询同一事件只接收一次，重复制相同文本触发新请求�
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("同一分享的不同目录链接分别接收，重复复制合并，部分保存失败只重试未确认的目录", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "pikpak-intake-test-")); const store = new Store(join(dir, "db.sqlite"));
+  store.ensureAccount("account"); const values = new Map<string, string>(); let writes = 0, failSecond = true;
+  const secrets = { get: async (key: string) => values.get(key) ?? null, set: async (key: string, value: string) => {
+    writes++;
+    if (writes === 2 && failSecond) { failSecond = false; throw Error("injected"); }
+    values.set(key, value);
+  }, delete: async (key: string) => { values.delete(key); } };
+  try {
+    const receiver = new IntakeReceiver(store, secrets, "account", "/fixed");
+    const alpha = `${first}/folder-a`, beta = `${first}/folder-b`;
+    const snapshot = { sequence: "1", text: `${alpha}\n${beta}` };
+    const partial = await receiver.receive(snapshot);
+    expect(partial.ids).toHaveLength(1); expect(partial.failure).not.toBe(null);
+    expect(store.shares("account").map(share => share.targetId)).toEqual(["folder-a"]);
+    const remainder = await receiver.receive(snapshot);
+    expect(remainder.ids).toHaveLength(1); expect(remainder.failure).toBe(null);
+    const shares = store.shares("account");
+    expect(shares.map(share => ({ remoteId: share.remoteId, targetId: share.targetId }))).toEqual([
+      { remoteId: "synthetic-one", targetId: "folder-a" }, { remoteId: "synthetic-one", targetId: "folder-b" }]);
+    expect(shares[0]!.id).not.toBe(shares[1]!.id);
+    // 再次复制同目录链接只递增原任务版本，不新建任务；一份文本中同一目录链接只接收一次。
+    const repeated = await receiver.receive({ sequence: "2", text: `${alpha}\n${alpha}` });
+    expect(repeated.ids).toEqual([shares[0]!.id]);
+    expect(store.shares("account")).toHaveLength(2);
+    expect(store.share("account", shares[0]!.id).requestedRevision).toBe(2n);
+    expect(store.share("account", shares[1]!.id).requestedRevision).toBe(1n);
+  } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test("同一快照部分保存失败时，只重试尚未确认的分享", async () => {
   const dir = await mkdtemp(join(tmpdir(), "pikpak-intake-test-")); const store = new Store(join(dir, "db.sqlite"));
   store.ensureAccount("account"); const values = new Map<string, string>(); let failSecond = true;

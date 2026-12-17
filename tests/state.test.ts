@@ -238,12 +238,12 @@ test("结构版本 3 升到最新：先备份，旧检查点作为连续前缀�
   const legacy = new Database(f.path);
   legacy.exec("ALTER TABLE files DROP COLUMN paused; ALTER TABLE shares DROP COLUMN paused; ALTER TABLE deliveries DROP COLUMN ranges_json; PRAGMA user_version=3"); legacy.close();
   const store = f.reopen();
-  expect(SCHEMA_VERSION).toBe(5);
+  expect(SCHEMA_VERSION).toBe(6);
   expect(store.delivery("account-a", f.file.id)).toMatchObject({ checkpoint: 9007199254740992n, prefixSha256: "a".repeat(64) });
   expect(readdirSync(dirname(f.path)).filter(name => name.includes("backup-v3") && name.endsWith(".sqlite"))).toHaveLength(1);
   const db = new Database(f.path, { readonly: true });
   try {
-    expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(5);
+    expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(6);
     expect(db.query<{ paused: number }, [string]>("SELECT paused FROM files WHERE id=?").get(f.file.id)?.paused).toBe(0);
     expect(db.query<{ ranges: string | null }, [string]>("SELECT ranges_json AS ranges FROM deliveries WHERE file_id=?").get(f.file.id)?.ranges).toBe(null);
   } finally { db.close(); }
@@ -333,6 +333,60 @@ test("改目录时只迁移本地尚未开始的分享：根目录未打开、�
   expect(f.store.share("account-b", other.id).outputRoot).toBe("/fixed-output");
   expect(f.store.moveUnstartedShares("account-a", "/new-output")).toEqual([]);
   expect(() => f.store.moveUnstartedShares("account-a", "")).toThrow();
+});
+
+test("同一分享的不同目录是不同任务，目标目录随任务持久化", () => {
+  const f = fixture();
+  expect(f.store.share("account-a", f.share.id).targetId).toBe("");
+  const folder = f.store.accept("account-a", "synthetic-share", "/fixed-output", "secret-folder", "folder-a");
+  expect(folder).toMatchObject({ remoteId: "synthetic-share", targetId: "folder-a" });
+  expect(folder.id).not.toBe(f.share.id);
+  expect(f.store.findShare("account-a", "synthetic-share", "folder-a")?.id).toBe(folder.id);
+  expect(f.store.findShare("account-a", "synthetic-share")?.id).toBe(f.share.id);
+  const again = f.store.accept("account-a", "synthetic-share", "/fixed-output", "secret-folder-2", "folder-a");
+  expect(again.id).toBe(folder.id); expect(again.requestedRevision).toBe(2n);
+  const second = f.store.accept("account-a", "synthetic-share", "/fixed-output", "secret-folder-b", "folder-b");
+  expect(second.id).not.toBe(folder.id);
+  expect(f.store.shares("account-a")).toHaveLength(3);
+  const reopened = f.reopen();
+  expect(reopened.share("account-a", folder.id)).toMatchObject({ targetId: "folder-a", secretRef: "secret-folder-2" });
+  expect(reopened.file("account-a", f.file.id).shareId).toBe(f.share.id);
+  expect(() => reopened.accept("account-a", "synthetic-share", "/fixed-output", "secret", "bad id")).toThrow();
+});
+
+test("结构版本 5 升级：旧分享保留且目标目录为空，迁移后仍按分享与目录区分任务", () => {
+  const f = fixture();
+  f.store.captureTitle(f.scan, "旧标题");
+  f.store.close();
+  const legacy = new Database(f.path);
+  legacy.exec(`CREATE TABLE shares_v5(
+    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), remote_id TEXT NOT NULL,
+    output_root TEXT NOT NULL, directory TEXT, secret_ref TEXT NOT NULL,
+    requested_revision INTEGER NOT NULL DEFAULT 1 CHECK(requested_revision > 0),
+    attempted_revision INTEGER NOT NULL DEFAULT 0 CHECK(attempted_revision >= 0 AND attempted_revision <= requested_revision),
+    cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0,1)),
+    scan_status TEXT NOT NULL DEFAULT 'pending' CHECK(scan_status IN ('pending','active','complete','failed')),
+    created_at INTEGER NOT NULL, last_error TEXT, root_volume TEXT, root_identity TEXT, title TEXT,
+    paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1)),
+    UNIQUE(account_id,remote_id), UNIQUE(id,account_id)
+  ) STRICT;
+  INSERT INTO shares_v5(id,account_id,remote_id,output_root,directory,secret_ref,requested_revision,attempted_revision,cancelled,scan_status,created_at,last_error,root_volume,root_identity,title,paused)
+    SELECT id,account_id,remote_id,output_root,directory,secret_ref,requested_revision,attempted_revision,cancelled,scan_status,created_at,last_error,root_volume,root_identity,title,paused FROM shares;
+  DROP TABLE shares;
+  ALTER TABLE shares_v5 RENAME TO shares;
+  PRAGMA user_version=5;`);
+  legacy.close();
+  const store = f.reopen();
+  expect(store.share("account-a", f.share.id)).toMatchObject({ remoteId: "synthetic-share", targetId: "", requestedRevision: 1n });
+  expect(store.shareTitle("account-a", f.share.id)).toBe("旧标题");
+  expect(store.file("account-a", f.file.id).shareId).toBe(f.share.id);
+  expect(store.accept("account-a", "synthetic-share", "/fixed-output", "secret-two").id).toBe(f.share.id);
+  const folder = store.accept("account-a", "synthetic-share", "/fixed-output", "secret-folder", "folder-a");
+  expect(folder.id).not.toBe(f.share.id);
+  expect(readdirSync(dirname(f.path)).filter(name => name.includes("backup-v5") && name.endsWith(".sqlite"))).toHaveLength(1);
+  const db = new Database(f.path, { readonly: true });
+  try { expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(6); }
+  finally { db.close(); }
 });
 
 test("单项暂停：暂停文件与分享、调度跳过暂停项、继续分享清除文件标记、已完成文件忽略、全部开始不改变取消", () => {

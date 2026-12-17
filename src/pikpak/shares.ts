@@ -32,10 +32,12 @@ export async function scanShare(store: Store, secrets: SecretStore, api: Pick<Pi
     interrupted();
     const access = await loadShareAccess(secrets, scan.secretRef, scan.accountId, share.remoteId);
     const query = new URLSearchParams({ share_id: share.remoteId, pass_code: access.passCode });
+    // 链接指向分享中的目录时，访问接口与根目录列表都以该目录作为 parent_id（support-folder-share-links）。
+    if (share.targetId) query.set("parent_id", share.targetId);
     const root = await api.request(scan.accountId, `/drive/v1/share?${query}`, init);
     const grant = requireShareAccess(root);
     if (typeof root.title === "string") store.captureTitle(scan, root.title);
-    store.queueDirectory(scan, "", []);
+    store.queueDirectory(scan, share.targetId, []);
     let directory;
     while ((directory = store.nextDirectory(scan))) {
       store.startDirectory(scan, directory.remoteId);

@@ -47,6 +47,37 @@ test("分页和嵌套入库，重复条目合并，增量版本独立且旧路�
   } finally { await f.close(); }
 });
 
+test("指向分享中目录的链接从该目录开始递归扫描，请求带 parent_id，路径以目录内容为起点", async () => {
+  const f = await fixture();
+  try {
+    const { share } = await acceptShare(f.store, f.secrets, { ...f.input, targetId: "folder-target" });
+    const scan = f.store.claimScan("account", share.id)!;
+    const detailParents: string[] = [];
+    let accessParent: string | null | undefined;
+    const api: Pick<PikpakClient, "request"> = { request: async (_, path) => {
+      const url = new URL(path, "https://api-drive.mypikpak.com");
+      if (url.pathname.endsWith("/share")) {
+        expect(url.searchParams.get("parent_id") ?? "").toBe("folder-target");
+        accessParent = url.searchParams.get("parent_id");
+        return { share_status: "OK", pass_code_token: "synthetic-grant", title: "目录分享" };
+      }
+      const parent = url.searchParams.get("parent_id") ?? "";
+      detailParents.push(parent);
+      if (parent === "folder-target") return { share_status: "OK", files: [{ id: "sub", name: "子目录", kind: "drive#folder" }, file("direct")] };
+      if (parent === "sub") return { share_status: "OK", files: [file("nested")] };
+      return { share_status: "OK", files: [file("outside")] };
+    } };
+    expect(await scanShare(f.store, f.secrets, api, scan)).toMatchObject({ complete: true, files: 2 });
+    expect(accessParent).toBe("folder-target");
+    expect(detailParents).toEqual(["folder-target", "sub"]);
+    const files = f.store.files("account", share.id);
+    expect(files.map(item => item.sourceId).sort()).toEqual(["direct", "nested"]);
+    expect(JSON.parse(files.find(item => item.sourceId === "direct")!.relativePath)).toEqual([{ id: "direct", name: "direct.bin" }]);
+    expect(JSON.parse(files.find(item => item.sourceId === "nested")!.relativePath)).toEqual([{ id: "sub", name: "子目录" }, { id: "nested", name: "nested.bin" }]);
+    expect(f.store.shareTitle("account", share.id)).toBe("目录分享");
+  } finally { await f.close(); }
+});
+
 test("历史完成成果缺失或远端移除不会重建版本或删除历史", async () => {
   const f = await fixture();
   try {
