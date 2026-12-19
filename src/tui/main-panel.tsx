@@ -69,6 +69,16 @@ function FileStatus({ row, snapshot, theme, selected }: { row: Extract<Row, { ki
       </Text>
     );
   }
+  if (row.file.state === "reconciling" && !row.file.cancelled && progress) {
+    return (
+      <Text>
+        <Bar percent={percent} theme={theme} tone="warning" selected={selected} /><Text {...paint("strong")}>  {percent}%</Text>
+        <Text {...paint("text")}>  {formatBytes(bytes)}/{formatBytes(size)}</Text>
+        {progress.rate != null && <Text {...paint("warning")}>  {formatSpeed(progress.rate)}</Text>}
+        <Text {...paint("warning")}>  {row.look.label}</Text>
+      </Text>
+    );
+  }
   return <Text {...paint(row.look.tone)} wrap="truncate-end">{row.look.label}</Text>;
 }
 

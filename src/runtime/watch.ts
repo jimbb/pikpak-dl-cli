@@ -7,6 +7,7 @@ import { systemSecrets } from "../auth/secrets";
 import { SessionManager } from "../auth/session";
 import { PikpakClient } from "../pikpak/client";
 import { Drive } from "../pikpak/drive";
+import { ProviderError } from "../pikpak/protocol";
 import { systemFiles } from "../platform/file-system";
 import { systemClipboard } from "../platform/clipboard";
 import { IntakeReceiver } from "../intake/receiver";
@@ -70,6 +71,18 @@ export async function watch(store: Store, output: string | null, signal: AbortSi
   } finally { await filesystem.close(); }
 }
 
+const AUTH_PAUSE_CODES = new Set(["authorization_failed", "login_required", "credentials_unavailable", "account_mismatch"]);
+const AUTH_PAUSE_REASONS = new Set(["invalid_grant", "unauthorized_client", "access_denied", "login_required", "invalid_client", "permission_denied"]);
+
+// 区分真正的认证/凭据失败与临时网络波动：启动核对已有登录遇到网络中断、5xx 或限流时不误写认证暂停。
+export function isAuthPauseError(error: unknown): boolean {
+  if (error instanceof AppError) return AUTH_PAUSE_CODES.has(error.code);
+  if (error instanceof ProviderError) {
+    return error.status === 401 || error.status === 403 || AUTH_PAUSE_REASONS.has(error.reason);
+  }
+  return false;
+}
+
 // watch 与全屏界面共用的启动准备：核对输出目录与登录会话，组装执行器和前台会话。
 export async function prepareRuntime(store: Store, accountId: string, root: string, filesystem: LocalFileSystem,
   report: (event: RuntimeEvent) => void, logger: RuntimeLogger = new FileLogger(logFilePath())): Promise<{ session: RuntimeSession; drive: Drive; tier: AccountTier; manager: SessionManager }> {
@@ -89,8 +102,9 @@ export async function prepareRuntime(store: Store, accountId: string, root: stri
       if (identity !== accountId) throw new AppError("account_mismatch");
       store.clearAuthenticationPause(accountId);
     } catch (error) {
-      logger.log("WARN", "runtime.login_check_failed", describeErrorForLog(error));
-      store.pause(accountId, "authentication");
+      const authError = isAuthPauseError(error);
+      logger.log("WARN", authError ? "runtime.login_check_failed" : "runtime.login_check_transient", describeErrorForLog(error));
+      if (authError) store.pause(accountId, "authentication");
     }
   }
   store.setConfig("output_root", root);

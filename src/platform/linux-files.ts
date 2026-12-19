@@ -87,7 +87,7 @@ class LinuxFile implements LocalFile {
   private check() { if (this.closed) throw Error("file-closed"); }
   async info() { this.check(); return { identity: identity(this.fd), size: status(this.fd).size }; }
   async read(offset: bigint, length: number) {
-    this.check(); const fd = this.fd, buffer = Buffer.alloc(length);
+    this.check(); const fd = this.fd, buffer = Buffer.allocUnsafe(length);
     const bytes = await settle<number>(done => read(fd, buffer, 0, length, position(offset), done));
     return buffer.subarray(0, bytes);
   }

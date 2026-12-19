@@ -10,7 +10,7 @@ import { scanShare, ShareScanError } from "../pikpak/shares";
 import { ProviderError } from "../pikpak/protocol";
 import { FileWorkspace } from "../download/workspace";
 import { download, DownloadError, remainingBytes, type DownloadTransport } from "../download/transfer";
-import { publishVerified, reconcilePublication, hashFile } from "../download/publish";
+import { publishVerified, reconcilePublication, hashFile, type PublishFileDiagnostic } from "../download/publish";
 import { originalLink, secureDownloadUrl } from "../download/original-link";
 import { configuredConnections } from "../download/connections";
 import { configuredActiveFiles } from "./active-files";
@@ -372,9 +372,18 @@ export class Engine {
       if (signal.aborted || this.blocked) return;
       const operation = this.store.operation(this.drive.accountId, item.id), file = this.store.file(this.drive.accountId, item.fileId);
       if (operation.kind !== "publish" && this.store.rateLimited(this.drive.accountId)) continue;
+      const startedAt = Date.now();
+      let fileDiag: PublishFileDiagnostic = {};
+      const reportProgress = (bytes: bigint) => {
+        const now = Date.now();
+        if (now - (this.progressAt.get(file.id) ?? 0) >= 250 || bytes === file.size) {
+          this.progressAt.set(file.id, now);
+          this.event({ type: "progress", id: file.id, bytes, size: file.size });
+        }
+      };
       this.log("INFO", "reconcile.item", {
         op: operation.id, kind: operation.kind, opStatus: operation.status, sent: Boolean(operation.payload.sent),
-        hasTaskId: Boolean(operation.taskId), file: file.id, share: file.shareId, state: file.state, lastError: file.lastError,
+        hasTaskId: Boolean(operation.taskId), file: file.id, share: file.shareId, size: file.size, state: file.state, lastError: file.lastError,
       });
       let workspace: FileWorkspace | undefined;
       try {
@@ -391,18 +400,26 @@ export class Engine {
           workspace = await this.serializeWorkspace(() => FileWorkspace.open(this.store, this.drive.accountId, file.shareId, this.filesystem));
           if (file.state === "needs_attention") this.store.transition(this.drive.accountId, file.id, "reconciling");
           const current = this.store.file(this.drive.accountId, file.id);
-          if (!await reconcilePublication(this.store, this.drive.accountId, current, workspace, signal) && !current.cancelled && !this.store.share(this.drive.accountId, current.shareId).cancelled) {
+          const publishOptions = { onProgress: reportProgress, onFile: (info: PublishFileDiagnostic) => { fileDiag = info; } };
+          if (!await reconcilePublication(this.store, this.drive.accountId, current, workspace, signal, publishOptions) && !current.cancelled && !this.store.share(this.drive.accountId, current.shareId).cancelled) {
             const delivery = this.store.delivery(this.drive.accountId, current.id)!;
-            await publishVerified(this.store, this.drive.accountId, current, workspace, { gcid: current.gcid, sha256: delivery.sha256! }, signal);
+            await publishVerified(this.store, this.drive.accountId, current, workspace, { gcid: current.gcid, sha256: delivery.sha256! }, signal, undefined, publishOptions);
           }
         }
         const after = this.store.file(this.drive.accountId, file.id);
-        this.log("INFO", "reconcile.ok", { op: operation.id, kind: operation.kind, file: file.id, state: after.state });
+        this.progressAt.delete(file.id);
+        this.log("INFO", "reconcile.ok", {
+          op: operation.id, kind: operation.kind, file: file.id, size: file.size, elapsedMs: Date.now() - startedAt,
+          direct: fileDiag.direct, attachFallback: fileDiag.attachFallback, state: after.state,
+        });
+        if (operation.kind === "publish" && after.state === "completed") this.event({ type: "completed", id: file.id });
       } catch (error) {
         const delivery = this.store.delivery(this.drive.accountId, file.id);
+        this.progressAt.delete(file.id);
         this.log(signal.aborted ? "INFO" : "ERROR", "reconcile.failed", {
           op: operation.id, kind: operation.kind, opStatus: operation.status, sent: Boolean(operation.payload.sent),
-          hasTaskId: Boolean(operation.taskId), file: file.id, share: file.shareId, state: file.state, cancelled: file.cancelled,
+          hasTaskId: Boolean(operation.taskId), file: file.id, share: file.shareId, size: file.size, elapsedMs: Date.now() - startedAt,
+          direct: fileDiag.direct, attachFallback: fileDiag.attachFallback, state: file.state, cancelled: file.cancelled,
           hasCopy: Boolean(this.store.copyForFile(this.drive.accountId, file.id)), hasDelivery: Boolean(delivery),
           hasSha256: Boolean(delivery?.sha256), aborted: signal.aborted, ...describeErrorForLog(error),
         });

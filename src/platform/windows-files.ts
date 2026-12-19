@@ -26,27 +26,43 @@ const filetimeToNs = (value: string) => (BigInt(value) - 116444736000000000n) * 
 // 描述符按文件桥给出的路径打开后，必须与文件桥的卷序列号、文件索引和创建时间完全一致才使用，否则退回文件桥读写。
 class WindowsFile implements LocalFile {
   private fd: number | null = null;
+  private attachReason: string | null = null;
   private constructor(private readonly bridge: ProcessBridge, private readonly id: string) {}
   static async open(bridge: ProcessBridge, id: string, readOnly: boolean): Promise<WindowsFile> {
     const file = new WindowsFile(bridge, id);
-    try { await file.attach(readOnly); } catch { /* 打不开或身份不符时继续用文件桥读写。 */ }
+    await file.attach(readOnly);
     return file;
   }
+  private static reasonCode(prefix: string, error: unknown): string {
+    const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+    return typeof code === "string" && /^[A-Za-z0-9_-]{1,24}$/.test(code) ? `${prefix}.${code}` : `${prefix}.error`;
+  }
   private async attach(readOnly: boolean): Promise<void> {
-    const native = await this.bridge.call({ action: "native", id: this.id }) as { path?: unknown; serial?: unknown; index?: unknown; created?: unknown };
-    if (typeof native?.path !== "string" || typeof native.serial !== "string" || typeof native.index !== "string" || typeof native.created !== "string") return;
-    const fd = await settle<number>(done => open(native.path as string, readOnly ? "r" : "r+", done));
+    let native: { path?: unknown; serial?: unknown; index?: unknown; created?: unknown };
+    try { native = await this.bridge.call({ action: "native", id: this.id }) as typeof native; }
+    catch (error) { this.attachReason = WindowsFile.reasonCode("native", error); return; }
+    if (typeof native?.path !== "string" || typeof native.serial !== "string" || typeof native.index !== "string" || typeof native.created !== "string") {
+      this.attachReason = "native.invalid"; return;
+    }
+    let fd: number;
+    try { fd = await settle<number>(done => open(native.path as string, readOnly ? "r" : "r+", done)); }
+    catch (error) { this.attachReason = WindowsFile.reasonCode("open", error); return; }
     try {
-      const stat = await settle<BigIntStats>(done => fstat(fd, { bigint: true }, done));
-      if (stat.ino.toString() !== native.index || stat.dev.toString() !== native.serial || stat.birthtimeNs !== filetimeToNs(native.created)) throw Error("identity-mismatch");
+      let stat: BigIntStats;
+      try { stat = await settle<BigIntStats>(done => fstat(fd, { bigint: true }, done)); }
+      catch (error) { this.attachReason = WindowsFile.reasonCode("fstat", error); throw error; }
+      if (stat.ino.toString() !== native.index) { this.attachReason = "mismatch.ino"; throw Error("identity-mismatch"); }
+      if (stat.dev.toString() !== native.serial) { this.attachReason = "mismatch.dev"; throw Error("identity-mismatch"); }
+      if (stat.birthtimeNs !== filetimeToNs(native.created)) { this.attachReason = "mismatch.birthtime"; throw Error("identity-mismatch"); }
       this.fd = fd;
-    } catch (error) { await settle<void>(done => close(fd, done)).catch(() => {}); throw error; }
+    } catch { await settle<void>(done => close(fd, done)).catch(() => {}); }
   }
   get direct(): boolean { return this.fd !== null; }
+  get attachFailure(): string | null { return this.attachReason; }
   async info() { return info(await this.bridge.call({ action: "info", id: this.id })); }
   async read(position: bigint, length: number) {
     if (this.fd !== null) {
-      const fd = this.fd, buffer = Buffer.alloc(length);
+      const fd = this.fd, buffer = Buffer.allocUnsafe(length);
       const bytes = await settle<number>(done => read(fd, buffer, 0, length, offset(position), done));
       return buffer.subarray(0, bytes);
     }

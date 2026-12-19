@@ -19,7 +19,7 @@ class MacFile implements LocalFile {
     return { identity: macNative().stableFileIdentity(this.fd), size: value.size };
   }
   async read(offset: bigint, length: number) {
-    this.check(); const buffer = Buffer.alloc(length);
+    this.check(); const buffer = Buffer.allocUnsafe(length);
     const bytes = await new Promise<number>((resolve, reject) => { read(this.fd, buffer, 0, length, position(offset), (error, bytes) => error ? reject(error) : resolve(bytes)); });
     return buffer.subarray(0, bytes);
   }

@@ -599,4 +599,45 @@ test.if(nativeFiles)("预先转存同名跳过与串行步骤并发准备同一�
   } finally { await f.close(); }
 });
 
+test.if(nativeFiles)("启动核对完成发布时发出进度与 completed 事件并记录体积与耗时", async () => {
+  const signal = new AbortController().signal;
+  const f = await fixture(1);
+  const base = localFiles();
+  let blocked = true;
+  const wrapPublish = (dir: Awaited<ReturnType<LocalFileSystem["root"]>>): Awaited<ReturnType<LocalFileSystem["root"]>> & { inner: typeof dir } => ({
+    inner: dir,
+    identity: () => dir.identity(),
+    freeBytes: () => dir.freeBytes(),
+    child: async (name, create) => wrapPublish(await dir.child(name, create)),
+    file: (name, create, readOnly) => dir.file(name, create, readOnly),
+    publish: async (name, target, targetName) => {
+      if (blocked) { blocked = false; throw Object.assign(Error("native-failure"), { code: "native-failure" }); }
+      return dir.publish(name, (target as { inner?: typeof dir }).inner ?? target, targetName);
+    },
+    removeFile: (name, expected) => dir.removeFile(name, expected),
+    sync: () => dir.sync(),
+    close: () => dir.close(),
+  });
+  const fs: LocalFileSystem = { root: async path => wrapPublish(await base.root(path)), close: async () => {} };
+  const events: Array<{ type: string; id?: string; bytes?: bigint; size?: bigint }> = [];
+  const logs: Array<{ event: string; fields?: Record<string, unknown> | undefined }> = [];
+  const engine = new Engine(f.store, f.secrets, new Drive(f.api, "account"), fs, event => events.push(event), f.fetch, async () => {}, {
+    logger: { log: (_, event, fields) => logs.push({ event, fields }) },
+  });
+  try {
+    await engine.scan(signal);
+    await engine.step(signal);
+    const file = f.store.files("account")[0]!;
+    expect(file.state).toBe("needs_attention");
+    events.length = 0; logs.length = 0;
+    await engine.reconcile(signal);
+    expect(f.store.file("account", file.id).state).toBe("completed");
+    expect(events.some(e => e.type === "progress" && e.id === file.id && e.bytes === file.size)).toBe(true);
+    expect(events.some(e => e.type === "completed" && e.id === file.id)).toBe(true);
+    const okLog = logs.find(entry => entry.event === "reconcile.ok");
+    expect(okLog?.fields?.size).toBe(file.size);
+    expect(typeof okLog?.fields?.elapsedMs).toBe("number");
+  } finally { await f.close(); }
+});
+
 

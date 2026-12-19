@@ -371,4 +371,42 @@ test.if(nativeFiles)("同卷改名或写入后文件索引变化（模拟 exFAT/
   } finally { await g.close(); }
 });
 
+test.if(nativeFiles)("publishVerified 未标 verified 时改名前校验一次、同身份改名后不再二次整文件读回，并上报进度", async () => {
+  const base = localFiles();
+  let bytesRead = 0n;
+  const wrapCounting = (dir: Awaited<ReturnType<LocalFileSystem["root"]>>): Awaited<ReturnType<LocalFileSystem["root"]>> & { inner: typeof dir } => ({
+    inner: dir,
+    identity: () => dir.identity(),
+    freeBytes: () => dir.freeBytes(),
+    child: async (name, create) => wrapCounting(await dir.child(name, create)),
+    file: async (name, create, readOnly) => {
+      const handle = await dir.file(name, create, readOnly);
+      return {
+        info: () => handle.info(),
+        read: async (pos, len) => { const buf = await handle.read(pos, len); bytesRead += BigInt(buf.byteLength); return buf; },
+        write: (pos, data) => handle.write(pos, data),
+        truncate: size => handle.truncate(size), sync: () => handle.sync(), close: () => handle.close(),
+      };
+    },
+    publish: (name, target, targetName) => dir.publish(name, (target as { inner?: typeof dir }).inner ?? target, targetName),
+    removeFile: (name, expected) => dir.removeFile(name, expected),
+    sync: () => dir.sync(),
+    close: () => dir.close(),
+  });
+  const counting: LocalFileSystem = { root: async path => wrapCounting(await base.root(path)), close: async () => {} };
+  const payload = Buffer.alloc(64 * 1024, 0x5a);
+  const f = await fixture(payload, counting);
+  try {
+    const local = await f.workspace.temporary(f.file);
+    await local.write(0n, payload); await local.sync(); await local.close();
+    f.store.transition("account", f.file.id, "downloading");
+    f.store.transition("account", f.file.id, "verifying");
+    const progress: bigint[] = [];
+    await publishVerified(f.store, "account", f.file, f.workspace, f.digest, undefined, undefined, { onProgress: bytes => progress.push(bytes) });
+    expect(f.store.file("account", f.file.id).state).toBe("completed");
+    expect(bytesRead).toBe(BigInt(payload.length));
+    expect(progress.at(-1)).toBe(BigInt(payload.length));
+  } finally { await f.close(); }
+});
+
 

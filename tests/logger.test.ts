@@ -8,6 +8,7 @@ import { ProviderError } from "../src/pikpak/protocol";
 import { Drive } from "../src/pikpak/drive";
 import { Engine } from "../src/runtime/engine";
 import { describeErrorForLog, FileLogger, formatLogLine, logFilePath, readRecentLogs, rotatedLogFilePath, sanitizeLogValue } from "../src/runtime/logger";
+import { isAuthPauseError } from "../src/runtime/watch";
 import { acquireQueueLock } from "../src/state/lock";
 import { Store } from "../src/state/store";
 import { acceptShare } from "../src/auth/share-access";
@@ -246,3 +247,20 @@ test("CLI logs 子命令支持 --path 与 --lines，在执行锁被占用时仍�
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+test("isAuthPauseError 仅把认证/凭据/账号故障视为认证暂停，忽略临时网络与服务端错误", () => {
+  expect(isAuthPauseError(new ProviderError("identity", "network-error"))).toBe(false);
+  expect(isAuthPauseError(new ProviderError("quota", "server_error", 503))).toBe(false);
+  expect(isAuthPauseError(new ProviderError("drive", "rate_limited", 429))).toBe(false);
+  expect(isAuthPauseError(new ProviderError("identity", "non-json-response", 502))).toBe(false);
+  expect(isAuthPauseError(new AppError("needs_reconciliation"))).toBe(false);
+  expect(isAuthPauseError(new Error("random"))).toBe(false);
+
+  expect(isAuthPauseError(new ProviderError("identity", "provider-error", 401))).toBe(true);
+  expect(isAuthPauseError(new ProviderError("quota", "permission_denied", 403))).toBe(true);
+  expect(isAuthPauseError(new ProviderError("token-refresh", "invalid_grant", 400))).toBe(true);
+  expect(isAuthPauseError(new AppError("authorization_failed"))).toBe(true);
+  expect(isAuthPauseError(new AppError("account_mismatch"))).toBe(true);
+  expect(isAuthPauseError(new AppError("login_required"))).toBe(true);
+  expect(isAuthPauseError(new AppError("credentials_unavailable"))).toBe(true);
+});
