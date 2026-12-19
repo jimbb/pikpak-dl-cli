@@ -106,7 +106,7 @@ export function RowLine({ row, selected, snapshot, theme, columns, frame = null 
       <Box flexShrink={0}><Text {...theme.paint("key", selected)} bold>{selected ? "    > " : "      "}</Text></Box>
       <Box width={3} flexShrink={0}><Text {...theme.paint(row.look.tone, selected)}>{row.look.active && frame !== null ? SPINNER[frame] : row.look.icon}</Text></Box>
       <Box flexShrink={0}><LocationMark location={row.location} theme={theme} selected={selected} /></Box>
-      <Box width={nameWidth} marginRight={1} flexShrink={0}><Text {...theme.paint("text", selected)} bold={selected} {...textHighlight(theme.selection, selected)}>{truncateMiddle(row.name, nameWidth)}</Text></Box>
+      <Box width={nameWidth} marginRight={1} flexShrink={0}><Text {...theme.paint("text", selected)} bold={selected} {...textHighlight(theme.selection, selected)}>{truncateMiddle(row.path, nameWidth)}</Text></Box>
       <Box width={8} marginRight={1} flexShrink={0}><Text {...theme.paint("muted", selected)}>{formatBytes(row.file.size)}</Text></Box>
       <Box flexShrink={1} flexGrow={1}><FileStatus row={row} snapshot={snapshot} theme={theme} selected={selected} /></Box>
     </Box>

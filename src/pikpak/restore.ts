@@ -4,8 +4,12 @@ import type { SecretStore } from "../platform/types";
 import type { CopyRecord, FileRecord, Store } from "../state/store";
 import { Drive, object, integer, validId, remoteFile } from "./drive";
 import { requireShareAccess } from "./shares";
-import { serverTime } from "./protocol";
+import { ProviderError, serverTime } from "./protocol";
 import { creationEvidence, mappedCopy } from "./ownership";
+
+export class RestoreSpaceError extends Error {
+  constructor() { super("file_space_not_enough"); this.name = "RestoreSpaceError"; }
+}
 
 export class Restore {
   constructor(private readonly store: Store, private readonly secrets: SecretStore, private readonly drive: Drive,
@@ -78,6 +82,12 @@ export class Restore {
         this.store.transition(account, file.id, "awaiting_remote");
       } catch (error) {
         operation = this.store.operation(account, operation.id);
+        // 服务端在响应或任务状态里明确说明空间不足：没有产生副本，结果已知，转为等待云端空间。
+        if (error instanceof ProviderError && error.reason === "file_space_not_enough") {
+          this.store.updateOperation(account, operation.id, { status: "confirmed", payload: { outcome: "file_space_not_enough" } });
+          this.store.waitForSpace(account, file.id);
+          throw new RestoreSpaceError();
+        }
         if (!operation.payload.sent) this.store.updateOperation(account, operation.id, { status: "confirmed", payload: { outcome: "not_submitted" } });
         else if (!operation.taskId) {
           this.store.updateOperation(account, operation.id, { status: "attention" });
@@ -95,7 +105,17 @@ export class Restore {
       const task = await this.drive.task(operation.taskId!, signal);
       const destination = mappedCopy(task, file.sourceId);
       if (destination) operation = this.store.updateOperation(account, operation.id, { resultId: destination });
-      if (task.phase === "PHASE_TYPE_ERROR") throw new AppError("needs_reconciliation");
+      if (task.phase === "PHASE_TYPE_ERROR") {
+        const params = task.params;
+        const detail = params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>).error_detail : undefined;
+        const message = typeof task.message === "string" ? task.message.toLowerCase() : "";
+        if (detail === "file_space_not_enough" || message.includes("space is not enough")) {
+          this.store.updateOperation(account, operation.id, { status: "confirmed", payload: { outcome: "file_space_not_enough" } });
+          this.store.waitForSpace(account, file.id);
+          throw new RestoreSpaceError();
+        }
+        throw new AppError("needs_reconciliation");
+      }
       if (task.phase === "PHASE_TYPE_COMPLETE" && destination && destination !== file.sourceId) {
         const metadata = await this.drive.metadata(destination, signal);
         if (metadata.phase === "PHASE_TYPE_COMPLETE") {

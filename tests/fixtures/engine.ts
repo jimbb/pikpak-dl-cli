@@ -21,7 +21,7 @@ export async function engineFixture(files: LocalFileSystem, count = 2, sizes?: n
     const bytes = Buffer.alloc(sizes?.[index] ?? 40, index); const hash = new ContentHasher(BigInt(bytes.length)); hash.update(bytes);
     return { id: `source-${index}`, name: "file.bin", kind: "drive#file", phase: "PHASE_TYPE_COMPLETE", size: String(bytes.length), hash: hash.digest().gcid, bytes };
   });
-  const state = { saves: 0, usage: 10n, limit: 60n, expired: false, deleted: [] as string[], deleteRequests: [] as number[], cloud: new Map<string, Record<string, unknown>>(), tasks: new Map<string, Record<string, unknown>>(), sourceReads: 0 };
+  const state = { saves: 0, usage: 10n, limit: 60n, expired: false, restoreSpaceError: false, deleted: [] as string[], deleteRequests: [] as number[], cloud: new Map<string, Record<string, unknown>>(), tasks: new Map<string, Record<string, unknown>>(), sourceReads: 0 };
   const json = (value: unknown) => Response.json(value, { headers: { date: "Thu, 08 Oct 2026 10:00:00 GMT" } });
   const http: Transport = async (input, init) => {
     const url = new URL(input), path = url.pathname;
@@ -36,6 +36,7 @@ export async function engineFixture(files: LocalFileSystem, count = 2, sizes?: n
     if (path.endsWith("/share/restore")) {
       const body = JSON.parse(String(init.body)); expect(body.file_ids).toHaveLength(1);
       const source = sources.find(item => item.id === body.file_ids[0])!;
+      if (state.restoreSpaceError) return Response.json({ error: "file_space_not_enough" }, { status: 400 });
       if (state.limit - state.usage < BigInt(source.size)) return Response.json({ error: "file_space_not_enough" }, { status: 400 });
       const index = ++state.saves; const id = `copy-${index}`, task = `task-${index}`; state.usage += BigInt(source.size);
       state.cloud.set(id, { ...source, bytes: undefined, id, parent_id: "owned-parent", created_time: "2026-10-08T10:00:00.002Z",

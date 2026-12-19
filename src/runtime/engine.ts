@@ -3,7 +3,7 @@ import type { SecretStore } from "../platform/types";
 import type { LocalFileSystem } from "../platform/files";
 import type { FileRecord, ReleaseTarget, Store } from "../state/store";
 import { Drive, definitelyMissing } from "../pikpak/drive";
-import { Restore } from "../pikpak/restore";
+import { Restore, RestoreSpaceError } from "../pikpak/restore";
 import { SpaceManager, type ReleaseOutcome } from "../pikpak/space";
 import { scanShare, ShareScanError } from "../pikpak/shares";
 import { ProviderError } from "../pikpak/protocol";
@@ -308,6 +308,8 @@ export class Engine {
         }
       } catch (error) {
         if (signal.aborted) return;
+        // 转存被服务端以空间不足拒绝：文件已记为等待云端空间，不需要核对。
+        if (error instanceof RestoreSpaceError) continue;
         if (error instanceof AppError && ["authorization_failed", "credentials_unavailable", "login_required"].includes(error.code)) { this.pause("authentication"); return; }
         if (operation.kind !== "delete" && file.state !== "completed") this.store.fileError(this.drive.accountId, file.id, "operation_needs_reconciliation", true);
         this.event({ type: "attention", id: file.id, reason: "operation_needs_reconciliation" });
@@ -529,6 +531,7 @@ export class Engine {
     else if ((error instanceof ShareScanError && error.code === "access_required") || (error instanceof AppError && error.code === "share_access_required")) {
       if (this.store.share(account, file.shareId).secretRef === accessReference) this.store.fileError(account, file.id, "access_required");
     } else if (error instanceof ShareScanError) this.store.fileError(account, file.id, error.code);
+    else if (error instanceof RestoreSpaceError) this.presaveWaitUntil = Date.now() + 60000;
     else if ((error instanceof DownloadError && error.code === "version_changed") || (error instanceof Error && error.message === "source-version-changed")) {
       this.store.fileError(account, file.id, "version_changed"); this.store.requestRescan(account, file.shareId);
     } else if (current.state === "publishing" || error instanceof AppError || (error instanceof ProviderError && error.status === 404)) this.store.fileError(account, file.id, "needs_reconciliation", true);

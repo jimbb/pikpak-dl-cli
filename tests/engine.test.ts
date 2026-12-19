@@ -186,6 +186,23 @@ test.if(nativeFiles)("没有合法回收候选时等待，文件超过总容量�
   } finally { await f.close(); }
 });
 
+test.if(nativeFiles)("转存被服务端以空间不足拒绝时等待云端空间，不标记待核对", async () => {
+  const f = await fixture(1); const signal = new AbortController().signal;
+  try {
+    f.state.restoreSpaceError = true;
+    await f.engine.scan(signal);
+    expect(await f.engine.presave(signal)).toBe(true);
+    const file = f.store.files("account")[0]!;
+    expect(f.store.file("account", file.id)).toMatchObject({ state: "waiting_space", lastError: "cloud_space" });
+    expect(f.store.unresolved("account")).toEqual([]);
+    expect(await f.engine.presave(signal)).toBe(false);
+    f.state.restoreSpaceError = false;
+    f.store.retry("account", file.id);
+    expect(await f.engine.step(signal)).toBe(true);
+    expect(f.store.file("account", file.id).state).toBe("completed");
+  } finally { await f.close(); }
+});
+
 test.if(nativeFiles)("大文件等待空间时继续较小文件，不忙循环", async () => {
   const f = await fixture(2, [40, 5]); const signal = new AbortController().signal;
   try {

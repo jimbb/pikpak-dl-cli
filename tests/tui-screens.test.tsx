@@ -60,6 +60,14 @@ test("主面板：标题栏、分组、进度、事件区与按键提示", async
   expect(text).not.toContain("readme.txt");
 });
 
+test("下载列表的文件行显示分享内的目录路径", async () => {
+  const snapshot = mockSnapshot();
+  snapshot.files.s_1 = snapshot.files.s_1!.map((file, index) => index === 0 ? { ...file,
+    relativePath: JSON.stringify([{ id: "season", name: "第一季" }, { id: "sub", name: "子目录" }, { id: "f_1", name: "episode01.mkv" }]) } : file);
+  const { frame } = mount(new FakeController(snapshot), { columns: 120, rows: 24 }); await settle();
+  expect(frame()).toContain("第一季/子目录/episode01.mkv");
+});
+
 test("中文文件名中间省略后，大小列仍然对齐", async () => {
   const { frame } = mount(); await settle();
   const lines = frame().split("\n").filter(line => /\d+(\.\d)? (MB|GB)\s{2,}/.test(line) && !line.includes("云盘"));

@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/state/store";
 import { acceptShare } from "../src/auth/share-access";
-import { Restore } from "../src/pikpak/restore";
+import { Restore, RestoreSpaceError } from "../src/pikpak/restore";
+import { rejection } from "./fixtures/rejection";
 import { Drive } from "../src/pikpak/drive";
 import { requestJson, type Transport } from "../src/pikpak/protocol";
 import type { PikpakClient } from "../src/pikpak/client";
 
-async function fixture(failure: "none" | "lost" | "old" = "none") {
+async function fixture(failure: "none" | "lost" | "old" | "space-http" | "space-task" | "task-error" = "none") {
   const root = await mkdtemp(join(tmpdir(), "pikpak-restore-test-")); let store = new Store(join(root, "db.sqlite"));
   const values = new Map<string, string>(); const secrets = { get: async (key: string) => values.get(key) ?? null, set: async (key: string, value: string) => { values.set(key, value); }, delete: async (key: string) => { values.delete(key); } };
   store.ensureAccount("account"); const { share } = await acceptShare(store, secrets, { accountId: "account", shareId: "share", passCode: "demo", outputRoot: root });
@@ -26,9 +27,14 @@ async function fixture(failure: "none" | "lost" | "old" = "none") {
       state.submissions++;
       expect(JSON.parse(String(init.body)).file_ids).toEqual(["nested-source"]);
       if (failure === "lost") throw Error("accepted-but-response-lost");
+      if (failure === "space-http") return Response.json({ error: "file_space_not_enough" }, { status: 400 });
       return json({ restore_status: "RESTORE_START", restore_task_id: "task" });
     }
-    if (path.endsWith("/tasks/task")) return json({ id: "task", type: "restore", phase: state.pending ? "PHASE_TYPE_RUNNING" : "PHASE_TYPE_COMPLETE", created_time: "2026-10-08T10:00:00.001Z", params: { trace_file_ids: { "nested-source": "copy" } } });
+    if (path.endsWith("/tasks/task")) {
+      if (failure === "space-task") return json({ id: "task", type: "restore", phase: "PHASE_TYPE_ERROR", message: "Storage space is not enough", params: { error_detail: "file_space_not_enough" } });
+      if (failure === "task-error") return json({ id: "task", type: "restore", phase: "PHASE_TYPE_ERROR", message: "Restore failed", params: { error_detail: "provider_error" } });
+      return json({ id: "task", type: "restore", phase: state.pending ? "PHASE_TYPE_RUNNING" : "PHASE_TYPE_COMPLETE", created_time: "2026-10-08T10:00:00.001Z", params: { trace_file_ids: { "nested-source": "copy" } } });
+    }
     if (path.endsWith("/files/copy")) return json({ id: "copy", kind: "drive#file", phase: "PHASE_TYPE_COMPLETE", name: "file.bin", parent_id: "parent", size: "1", hash: file.gcid,
       created_time: failure === "old" ? "2026-10-08T09:00:00Z" : "2026-10-08T10:00:00.002Z", params: { original_file_id: file.sourceId, original_share_id: "share" } });
     throw Error("unexpected-request");
@@ -68,5 +74,25 @@ test("等待预算耗尽后仍可单次核对已完成结果，不重新提交",
     expect(f.store.operationFor("account", f.file.id, "restore")?.status).toBe("attention");
     f.state.pending = false;
     expect((await f.restore.ensure(f.file)).remoteId).toBe("copy"); expect(f.state.submissions).toBe(1);
+  } finally { await f.close(); }
+});
+
+test("服务端明确返回空间不足时等待云端空间，不残留未确认操作", async () => {
+  for (const failure of ["space-http", "space-task"] as const) {
+    const f = await fixture(failure);
+    try {
+      expect(await rejection(f.restore.ensure(f.file))).toBeInstanceOf(RestoreSpaceError);
+      expect(f.store.file("account", f.file.id)).toMatchObject({ state: "waiting_space", lastError: "cloud_space" });
+      expect(f.store.operationFor("account", f.file.id, "restore")).toBe(null);
+      expect(f.store.unresolved("account")).toEqual([]);
+    } finally { await f.close(); }
+  }
+});
+
+test("转存任务的其他错误仍需核对，不当作空间不足", async () => {
+  const f = await fixture("task-error");
+  try {
+    expect(await rejection(f.restore.ensure(f.file))).toMatchObject({ code: "needs_reconciliation" });
+    expect(f.store.file("account", f.file.id).state).toBe("awaiting_remote");
   } finally { await f.close(); }
 });
