@@ -482,4 +482,29 @@ test("核对恢复、保存退回、同卷身份更新与 reconciling/publishing
   expect(() => f.store.rebindDeliveryIdentity("account-a", f.file.id, { volume: "vol-2", file: "idx-3" })).toThrow();
 });
 
+test("allFileViews 与 fileViews 在多分享、多副本场景下一致，version 随写入递增", () => {
+  const f = fixture();
+  const v0 = f.store.version();
+  const share2 = f.store.accept("account-a", "remote-share-2", "/fixed-output", "secret-ref-2");
+  const scan2 = f.store.claimScan("account-a", share2.id)!;
+  const file2 = f.store.mergeFile(scan2, { sourceId: "src-2", gcid: "b".repeat(40), size: 50n, relativePath: JSON.stringify([{ id: "src-2", name: "second.bin" }]) });
+  expect(f.store.version()).not.toBe(v0);
+
+  // 文件 1 先有一份已删除的旧副本，再有一份更新的保留中副本：两者均应取最新副本状态 retained。
+  const op1 = f.store.beginOperation("account-a", f.file.id, "restore", { sent: true });
+  f.store.submitted("account-a", op1, "task-old");
+  const copy1 = f.store.recordCopy("account-a", op1, { remoteId: "rem-old", parentId: "p", size: f.file.size, gcid: f.file.gcid });
+  f.store.copyState("account-a", copy1, "deleted");
+  const op2 = f.store.beginOperation("account-a", f.file.id, "restore", { sent: true });
+  f.store.submitted("account-a", op2, "task-new");
+  f.store.recordCopy("account-a", op2, { remoteId: "rem-new", parentId: "p", size: f.file.size, gcid: f.file.gcid });
+
+  const all = f.store.allFileViews("account-a");
+  expect(all[f.share.id]).toEqual(f.store.fileViews("account-a", f.share.id));
+  expect(all[share2.id]).toEqual(f.store.fileViews("account-a", share2.id));
+  expect(all[f.share.id]![0]!.copyState).toBe("retained");
+  expect(all[share2.id]![0]!.id).toBe(file2.id);
+  expect(all[share2.id]![0]!.copyState).toBeNull();
+});
+
 

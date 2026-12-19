@@ -2,7 +2,7 @@ import type { FileState, Pause, PauseReason } from "../state/model";
 import type { FileView, ShareView } from "../state/store";
 import type { RuntimeEvent } from "../runtime/engine";
 import type { Tone } from "./theme";
-import { displayPath, fileName, formatBytes } from "./format";
+import { displayPath, formatBytes } from "./format";
 import { locale, messagesFor, t, type Messages } from "../i18n";
 import { LOCALE_NAMES } from "../i18n/locale";
 
@@ -122,7 +122,11 @@ export function buildRows(input: { shares: ShareView[]; files: Record<string, Fi
   const rows: ListRow[] = [];
   // 目录按首次出现的顺序排列，组内分享保持原顺序。
   const groups = new Map<string, ShareView[]>();
-  for (const share of input.shares) groups.set(share.outputRoot, [...groups.get(share.outputRoot) ?? [], share]);
+  for (const share of input.shares) {
+    let list = groups.get(share.outputRoot);
+    if (!list) { list = []; groups.set(share.outputRoot, list); }
+    list.push(share);
+  }
   for (const [path, shares] of groups) {
     rows.push({ kind: "group", key: `g:${path}`, path, shares: shares.length });
     for (const share of shares) {
@@ -130,7 +134,9 @@ export function buildRows(input: { shares: ShareView[]; files: Record<string, Fi
       const expanded = input.expanded[share.id] ?? share.summary.status !== "completed";
       rows.push({ kind: "share", key: `s:${share.id}`, share, counts: shareCounts(files, input.userPaused, share.paused, missing, releasing), expanded });
       if (expanded) for (const file of files) {
-        rows.push({ kind: "file", key: `f:${file.id}`, shareId: share.id, file, name: fileName(file.relativePath), path: displayPath(file.relativePath),
+        const display = displayPath(file.relativePath);
+        const slash = display.lastIndexOf("/");
+        rows.push({ kind: "file", key: `f:${file.id}`, shareId: share.id, file, name: slash >= 0 ? display.slice(slash + 1) : display, path: display,
           look: fileLook(file, { userPaused: input.userPaused, sharePaused: share.paused, missing: missing.has(file.id), releasing: releasing.has(file.id) }), location: fileLocation(file, missing.has(file.id)) });
       }
     }

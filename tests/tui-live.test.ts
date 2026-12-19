@@ -197,3 +197,24 @@ test("从剪贴板接收时把终端窗口带到前台（1 秒内至多一次）
     expect(activations).toBe(2);
   } finally { await f.close(); }
 });
+
+test("进度事件复用已缓存的任务库视图且不重查 SQLite；节流窗口内不提前重建快照", async () => {
+  const f = await fixture({ flushMs: 80, snapshotMs: 60_000 });
+  let dbReads = 0;
+  const orig = f.store.allFileViews.bind(f.store);
+  f.store.allFileViews = (accountId: string) => { dbReads++; return orig(accountId); };
+  try {
+    f.live.start(); await Bun.sleep(100);
+    const before = f.live.snapshot();
+    const readsAfterStart = dbReads;
+    for (let i = 1; i <= 20; i++) f.emit({ type: "progress", id: f.file.id, bytes: BigInt(i * 10), size: 1000n });
+    await Bun.sleep(120);
+    const after = f.live.snapshot();
+    // 20 次高频进度事件不触发一次额外的任务库查询，且 shares/files/releasing 保持同一对象引用。
+    expect(dbReads).toBe(readsAfterStart);
+    expect(after.shares).toBe(before.shares);
+    expect(after.files).toBe(before.files);
+    expect(after.releasing).toBe(before.releasing);
+    expect(after.progress[f.file.id]?.bytes).toBe(200n);
+  } finally { await f.close(); }
+});

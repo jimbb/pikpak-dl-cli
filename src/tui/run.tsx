@@ -100,7 +100,7 @@ export async function runTui(): Promise<number> {
     },
     exit: code => finish(code),
   };
-  const instance = render(<StartupApp deps={deps} />, { exitOnCtrlC: false, alternateScreen: true, maxFps: 10, incrementalRendering: true });
+  const instance = render(<StartupApp deps={deps} />, { exitOnCtrlC: false, alternateScreen: true, maxFps: 30, incrementalRendering: true });
   const guard = guardTerminal({ restore: () => instance.unmount(), summary: () => live?.summary() ?? null });
   const code = await finished;
   (live as LiveController | null)?.dispose();

@@ -40,6 +40,7 @@ type ShareRow = Omit<Share, "cancelled"> & { cancelled: bigint };
 type FileRow = Omit<FileRecord, "size" | "cancelled"> & { size: string; cancelled: bigint };
 const shareColumns = "id, account_id AS accountId, remote_id AS remoteId, target_id AS targetId, output_root AS outputRoot, secret_ref AS secretRef, requested_revision AS requestedRevision, attempted_revision AS attemptedRevision, cancelled, scan_status AS scanStatus, last_error AS lastError";
 const fileColumns = "id, account_id AS accountId, share_id AS shareId, source_id AS sourceId, gcid, size, relative_path AS relativePath, state, retries, cancelled, last_error AS lastError";
+const aliasedFileColumns = "f.id, f.account_id AS accountId, f.share_id AS shareId, f.source_id AS sourceId, f.gcid, f.size, f.relative_path AS relativePath, f.state, f.retries, f.cancelled, f.last_error AS lastError";
 const fileValue = (row: FileRow): FileRecord => ({ ...row, size: BigInt(row.size), cancelled: row.cancelled === 1n });
 const timestamp = () => BigInt(Date.now());
 // 已完成，或文件本身或所属分享已取消（别名 f）。
@@ -58,6 +59,7 @@ const identifier = (prefix: string) => `${prefix}_${randomUUID()}`;
 
 export class Store {
   private readonly db: Database;
+  private writes = 0;
   constructor(readonly path: string, readonly readOnly = false) {
     this.db = new Database(path, { readonly: readOnly, create: !readOnly, safeIntegers: true, strict: true });
     try {
@@ -117,7 +119,13 @@ export class Store {
   private scalar(sql: string): bigint { return (this.db.query(sql).values()[0]?.[0] ?? 0n) as bigint; }
   private get<T>(sql: string, ...bindings: SQLQueryBindings[]): T | null { return this.db.query<T, SQLQueryBindings[]>(sql).get(...bindings); }
   private all<T>(sql: string, ...bindings: SQLQueryBindings[]): T[] { return this.db.query<T, SQLQueryBindings[]>(sql).all(...bindings); }
-  private run(sql: string, ...bindings: SQLQueryBindings[]) { return this.db.query(sql).run(...bindings); }
+  private run(sql: string, ...bindings: SQLQueryBindings[]) {
+    const result = this.db.query(sql).run(...bindings);
+    if (result.changes > 0) this.writes++;
+    return result;
+  }
+  // 轻量变更版本：结合本实例写入计数与 SQLite data_version，供界面在无写入时跳过整库快照重建。
+  version(): string { return `${this.writes}:${this.scalar("PRAGMA data_version")}`; }
 
   // 回调由库内拥有；测试同时检查 async 回调在任何执行前被拒绝。
   transaction<T>(action: () => T extends PromiseLike<unknown> ? never : T): T {
@@ -809,21 +817,49 @@ export class Store {
       .map(row => ({ id: row.id, title: row.title, outputRoot: row.outputRoot, scanStatus: row.scanStatus, cancelled: row.cancelled === 1n,
         lastError: row.lastError, summary: this.summary(accountId, row.id), paused: row.paused === 1n }));
   }
+  private toFileView(row: FileRow & { checkpoint: string; rangesJson: string | null; paused: bigint }, copyState: CopyRecord["state"] | null): FileView {
+    const file = fileValue(row), prefix = BigInt(row.checkpoint);
+    return {
+      id: file.id, shareId: file.shareId, relativePath: file.relativePath, size: file.size, state: file.state, retries: file.retries,
+      cancelled: file.cancelled, lastError: file.lastError, checkpoint: persistedBytes(prefix, parseRanges(row.rangesJson, prefix, file.size)),
+      copyState, paused: row.paused === 1n,
+    };
+  }
   fileViews(accountId: string, shareId: string): FileView[] {
     this.share(accountId, shareId);
-    // 文件可能先后关联多份副本，显示最近一次转存产生的那份。
-    return this.all<FileRow & { checkpoint: string; rangesJson: string | null; copyState: CopyRecord["state"] | null; paused: bigint }>(`SELECT ${fileColumns}, paused,
-      COALESCE((SELECT checkpoint FROM deliveries WHERE file_id=files.id),'0') AS checkpoint,
-      (SELECT ranges_json FROM deliveries WHERE file_id=files.id) AS rangesJson,
-      (SELECT c.state FROM copies c JOIN copy_references r ON r.copy_id=c.id JOIN operations o ON o.id=c.operation_id
-        WHERE r.file_id=files.id ORDER BY o.created_at DESC,c.id DESC LIMIT 1) AS copyState
-      FROM files WHERE account_id=? AND share_id=? ORDER BY rowid`, accountId, shareId)
-      .map(row => {
-        const file = fileValue(row), prefix = BigInt(row.checkpoint);
-        return { id: file.id, shareId: file.shareId, relativePath: file.relativePath, size: file.size, state: file.state, retries: file.retries,
-          cancelled: file.cancelled, lastError: file.lastError, checkpoint: persistedBytes(prefix, parseRanges(row.rangesJson, prefix, file.size)), copyState: row.copyState,
-          paused: row.paused === 1n };
-      });
+    // 单次扫描该分享的副本引用并按最新转存操作取第一条，避免在每行文件上执行无索引相关子查询（O(N×M)）。
+    const latestCopy = new Map<string, CopyRecord["state"]>();
+    for (const row of this.all<{ fileId: string; state: CopyRecord["state"] }>(
+      `SELECT r.file_id AS fileId, c.state AS state FROM copy_references r
+       JOIN files f ON f.id=r.file_id AND f.account_id=r.account_id
+       JOIN copies c ON c.id=r.copy_id JOIN operations o ON o.id=c.operation_id
+       WHERE f.account_id=? AND f.share_id=? ORDER BY o.created_at DESC,c.id DESC`, accountId, shareId)) {
+      if (!latestCopy.has(row.fileId)) latestCopy.set(row.fileId, row.state);
+    }
+    return this.all<FileRow & { checkpoint: string; rangesJson: string | null; paused: bigint }>(
+      `SELECT ${aliasedFileColumns}, f.paused, COALESCE(d.checkpoint,'0') AS checkpoint, d.ranges_json AS rangesJson
+       FROM files f LEFT JOIN deliveries d ON d.file_id=f.id
+       WHERE f.account_id=? AND f.share_id=? ORDER BY f.rowid`, accountId, shareId)
+      .map(row => this.toFileView(row, latestCopy.get(row.id) ?? null));
+  }
+  // 按账号一次加载全部分享的文件视图：两次线性查询覆盖整个账号，供全屏界面避免按分享反复扫副本引用表。
+  allFileViews(accountId: string): Record<string, FileView[]> {
+    const latestCopy = new Map<string, CopyRecord["state"]>();
+    for (const row of this.all<{ fileId: string; state: CopyRecord["state"] }>(
+      `SELECT r.file_id AS fileId, c.state AS state FROM copy_references r
+       JOIN copies c ON c.id=r.copy_id JOIN operations o ON o.id=c.operation_id
+       WHERE r.account_id=? ORDER BY o.created_at DESC,c.id DESC`, accountId)) {
+      if (!latestCopy.has(row.fileId)) latestCopy.set(row.fileId, row.state);
+    }
+    const grouped: Record<string, FileView[]> = {};
+    for (const row of this.all<FileRow & { checkpoint: string; rangesJson: string | null; paused: bigint }>(
+      `SELECT ${aliasedFileColumns}, f.paused, COALESCE(d.checkpoint,'0') AS checkpoint, d.ranges_json AS rangesJson
+       FROM files f LEFT JOIN deliveries d ON d.file_id=f.id
+       WHERE f.account_id=? ORDER BY f.rowid`, accountId)) {
+      const list = grouped[row.shareId] ?? (grouped[row.shareId] = []);
+      list.push(this.toFileView(row, latestCopy.get(row.id) ?? null));
+    }
+    return grouped;
   }
   pause(accountId: string, reason: PauseReason, fileId: string | null = null): void {
     if (fileId) this.file(accountId, fileId);

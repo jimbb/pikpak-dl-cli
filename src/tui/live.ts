@@ -34,9 +34,16 @@ const quotaEvents = new Set(["downloading", "completed", "waiting_space", "copy_
 const pathExists = (path: string): Promise<boolean | null> =>
   stat(path).then(() => true, (error: { code?: string }) => error.code === "ENOENT" || error.code === "ENOTDIR" ? false : null);
 
-// 真实控制器：快照每 500 ms 或收到事件时重建，但通知界面最多每 flushMs 一次；云盘容量与本地空间按各自周期刷新。
+type DbSlice = Pick<TuiSnapshot, "shares" | "files" | "userPaused" | "systemPause" | "outputRoot" | "connections" | "activeFiles" | "language" | "existingFiles">;
+
+// 真实控制器：仅在节流窗口真正刷出时才构建快照；纯进度与内存状态变化复用缓存的任务库视图，无写入时不重查 SQLite。
 export class LiveController implements TuiController {
   private current: TuiSnapshot;
+  private dbCache: DbSlice | null = null;
+  private lastDbVersion: string | null = null;
+  private lastTier: Tier | null = null;
+  private dbDirty = true;
+  private releasingSet: ReadonlySet<string> = new Set();
   private readonly listeners = new Set<() => void>();
   private readonly events: LogEntry[] = [];
   private readonly progress = new Map<string, { bytes: bigint; size: bigint }>();
@@ -60,11 +67,20 @@ export class LiveController implements TuiController {
     this.now = options.now ?? Date.now;
     this.meter = new SpeedMeter(5000, this.now);
     this.clipboard = options.store.config("clipboard_watch") === "0" ? "off" : "on";
-    this.current = this.build();
+    this.current = this.build(true);
   }
   start(): void {
     this.unsubscribe = this.options.session.subscribe(event => this.handle(event));
-    this.timers.push(setInterval(() => this.refresh(), this.options.snapshotMs ?? 500));
+    // 启动前任务库可能已被修改（例如暂停或配置写入），先同步快照但不占用节流窗口。
+    try { if (this.options.store.version() !== this.lastDbVersion) this.current = this.build(true); } catch { /* 忽略 */ }
+    this.timers.push(setInterval(() => {
+      try {
+        const tier = this.options.tier?.() ?? "unknown";
+        const releasing = this.options.session.releasing?.() ?? [];
+        const releasingChanged = releasing.length !== this.releasingSet.size || releasing.some(id => !this.releasingSet.has(id));
+        if (this.options.store.version() !== this.lastDbVersion || tier !== this.lastTier || releasingChanged) this.schedule(true);
+      } catch { /* 任务库关闭时忽略。 */ }
+    }, this.options.snapshotMs ?? 500));
     this.timers.push(setInterval(() => void this.refreshQuota(), this.options.quotaMs ?? 60_000));
     this.timers.push(setInterval(() => { void this.refreshLocal(); void this.refreshPresence(); }, this.options.localMs ?? 10_000));
     void this.refreshQuota(); void this.refreshLocal(); void this.refreshPresence(); this.refreshAccount();
@@ -80,9 +96,9 @@ export class LiveController implements TuiController {
   command = async (command: SessionCommand): Promise<CommandResult> => {
     const result = await this.options.session.command(command);
     if (command.kind === "setClipboardWatch" && result.ok) this.clipboard = command.enabled ? "on" : "off";
-    this.refresh(); return result;
+    this.schedule(true, true); return result;
   };
-  note = (line: LogLine): void => { this.log(line); this.refresh(); };
+  note = (line: LogLine): void => { this.log(line); this.schedule(false); };
   preview = (text: string) => pastePreview(text);
   targetPath = (fileId: string): string | null => {
     try { return this.options.store.delivery(this.options.accountId, fileId)?.targetPath ?? null; } catch { return null; }
@@ -97,37 +113,38 @@ export class LiveController implements TuiController {
   refreshAccount = (): void => {
     if (!this.options.account || this.readingAccount) return;
     this.readingAccount = true;
-    this.options.account().then(account => { this.account = account; this.refresh(); }, () => { /* 读不到时保留上次结果。 */ })
+    this.options.account().then(account => { this.account = account; this.syncMemory(); }, () => { /* 读不到时保留上次结果。 */ })
       .finally(() => { this.readingAccount = false; });
   };
-  stop = (): void => { if (this.stopping) return; this.stopping = true; this.refresh(); this.options.stop(); };
+  stop = (): void => { if (this.stopping) return; this.stopping = true; this.schedule(false, true); this.options.stop(); };
   forceExit = (): void => this.options.forceExit();
   // 退出后打印在主屏幕上的会话摘要。
   summary(): string {
     let unfinished = 0;
-    try { for (const files of Object.values(this.build().files)) unfinished += files.filter(file => file.state !== "completed" && !file.cancelled).length; } catch { /* 任务库已关闭时只报告完成数。 */ }
+    try { for (const files of Object.values(this.build(true).files)) unfinished += files.filter(file => file.state !== "completed" && !file.cancelled).length; } catch { /* 任务库已关闭时只报告完成数。 */ }
     return t().exit.summary(this.completed, unfinished);
   }
 
   private handle(event: RuntimeEvent): void {
     if (event.type === "progress" && event.id && event.bytes !== undefined && event.size !== undefined) {
       this.progress.set(event.id, { bytes: event.bytes, size: event.size }); this.meter.sample(event.id, event.bytes);
-    } else {
-      if (event.type === "completed" && event.id) { this.completed++; this.progress.delete(event.id); this.meter.forget(event.id); }
-      if (event.type === "clipboard_unavailable") this.clipboard = "unavailable";
-      if (event.type === "clipboard_recovered" || (event.type === "started" && event.reason !== "clipboard_off")) this.clipboard = this.options.store.config("clipboard_watch") === "0" ? "off" : "on";
-      if (event.type === "started" && event.reason === "clipboard_off") this.clipboard = "off";
-      if (quotaEvents.has(event.type)) void this.refreshQuota();
-      if (event.reason === "clipboard" && intakeEvents.has(event.type) && this.now() - this.activatedAt >= 1000) {
-        this.activatedAt = this.now();
-        try { this.options.activate?.(); } catch { /* 前置窗口只是提示，失败不影响接收。 */ }
-      }
-      // 文件完成发布后本地剩余空间随之变化，立即刷新，不等下一个周期。
-      if (event.type === "completed") { void this.refreshLocal(); void this.refreshPresence(); }
-      const line = describeEvent(event, { share: id => this.shareTitle(id), file: id => this.fileTitle(id) });
-      if (line) this.log(line);
+      this.schedule(false);
+      return;
     }
-    this.refresh();
+    if (event.type === "completed" && event.id) { this.completed++; this.progress.delete(event.id); this.meter.forget(event.id); }
+    if (event.type === "clipboard_unavailable") this.clipboard = "unavailable";
+    if (event.type === "clipboard_recovered" || (event.type === "started" && event.reason !== "clipboard_off")) this.clipboard = this.options.store.config("clipboard_watch") === "0" ? "off" : "on";
+    if (event.type === "started" && event.reason === "clipboard_off") this.clipboard = "off";
+    if (quotaEvents.has(event.type)) void this.refreshQuota();
+    if (event.reason === "clipboard" && intakeEvents.has(event.type) && this.now() - this.activatedAt >= 1000) {
+      this.activatedAt = this.now();
+      try { this.options.activate?.(); } catch { /* 前置窗口只是提示，失败不影响接收。 */ }
+    }
+    // 文件完成发布后本地剩余空间随之变化，立即刷新，不等下一个周期。
+    if (event.type === "completed") { void this.refreshLocal(); void this.refreshPresence(); }
+    const line = describeEvent(event, { share: id => this.shareTitle(id), file: id => this.fileTitle(id) });
+    if (line) this.log(line);
+    this.schedule(true);
   }
   private log(line: LogLine): void {
     this.events.push({ ...line, at: this.now() });
@@ -140,10 +157,10 @@ export class LiveController implements TuiController {
     try { return fileName(this.options.store.file(this.options.accountId, id).relativePath); } catch { return null; }
   }
   private async refreshQuota(): Promise<void> {
-    try { const quota = await this.options.quota(); this.quota = { usage: quota.usage, limit: quota.limit }; this.refresh(); } catch { /* 读不到容量时保留上次结果。 */ }
+    try { const quota = await this.options.quota(); this.quota = { usage: quota.usage, limit: quota.limit }; this.syncMemory(); } catch { /* 读不到容量时保留上次结果。 */ }
   }
   private async refreshLocal(): Promise<void> {
-    try { this.localFree = await this.options.localFree(); this.refresh(); } catch { /* 读不到本地空间时保留上次结果。 */ }
+    try { this.localFree = await this.options.localFree(); this.syncMemory(); } catch { /* 读不到本地空间时保留上次结果。 */ }
   }
 
   // 已完成文件交付的本地文件是否仍在（add-task-controls 决策 6）：只 stat，不打开文件、不改任务库；无法判断时保留上次结果。
@@ -155,36 +172,75 @@ export class LiveController implements TuiController {
         const present = await exists(target.targetPath);
         if (present === false || (present === null && this.missing.has(target.fileId))) next.add(target.fileId);
       }
-      if (next.size !== this.missing.size || [...next].some(id => !this.missing.has(id))) { this.missing = next; this.refresh(); }
+      if (next.size !== this.missing.size || [...next].some(id => !this.missing.has(id))) { this.missing = next; this.syncMemory(); }
     } catch { /* 任务库不可读时保留上次结果。 */ }
     finally { this.checking = false; }
   }
 
-  private build(): TuiSnapshot {
+  private readDb(): DbSlice {
     const { store, accountId } = this.options;
     // 任务名称去掉文件后缀显示（add-task-controls 决策 9），与任务目录名一致。
     const shares = store.shareViews(accountId).map(share => share.title === null ? share : { ...share, title: taskName(share.title) });
-    const files = Object.fromEntries(shares.map(share => [share.id, store.fileViews(accountId, share.id)]));
+    const allFiles = store.allFileViews(accountId);
+    const files = Object.fromEntries(shares.map(share => [share.id, allFiles[share.id] ?? []]));
+    const activeFiles = this.activeFiles();
+    this.lastDbVersion = store.version();
+    this.lastTier = activeFiles.tier;
+    this.dbCache = {
+      shares, files,
+      userPaused: store.config("queue_paused") === "1",
+      systemPause: store.paused(accountId),
+      outputRoot: store.config("output_root"),
+      connections: configuredConnections(store),
+      activeFiles,
+      language: configuredLanguage(store),
+      existingFiles: configuredExistingFiles(store),
+    };
+    return this.dbCache;
+  }
+  private syncReleasing(): ReadonlySet<string> {
+    const next = this.options.session.releasing?.() ?? [];
+    if (next.length === this.releasingSet.size && next.every(id => this.releasingSet.has(id))) return this.releasingSet;
+    this.releasingSet = new Set(next);
+    return this.releasingSet;
+  }
+  private build(checkDb: boolean): TuiSnapshot {
+    const tier = this.options.tier?.() ?? "unknown";
+    const db = !this.dbCache || (checkDb && (this.options.store.version() !== this.lastDbVersion || tier !== this.lastTier))
+      ? this.readDb() : this.dbCache;
     const progress: Record<string, Progress> = {};
     for (const [id, value] of this.progress) progress[id] = { ...value, rate: this.meter.rate(id), eta: this.meter.eta(id, value.size) };
-    return { shares, files, quota: this.quota, localFree: this.localFree, clipboard: this.clipboard,
-      userPaused: store.config("queue_paused") === "1", systemPause: store.paused(accountId), progress, events: [...this.events],
-      outputRoot: store.config("output_root"), stopping: this.stopping, connections: configuredConnections(store), activeFiles: this.activeFiles(),
-      localMissing: this.missing, releasing: new Set(this.options.session.releasing?.() ?? []), account: this.account,
-      language: configuredLanguage(store), existingFiles: configuredExistingFiles(store) };
+    return {
+      ...db, quota: this.quota, localFree: this.localFree, clipboard: this.clipboard, progress, events: [...this.events],
+      stopping: this.stopping, localMissing: this.missing, releasing: this.syncReleasing(), account: this.account,
+    };
   }
   private activeFiles(): TuiSnapshot["activeFiles"] {
     const configured = configuredActiveFiles(this.options.store), tier = this.options.tier?.() ?? "unknown";
     return { configured, tier, effective: Math.min(configured, tierCap(tier)) };
   }
-  // 重建快照后合并通知，界面重绘频率不超过每 flushMs 一次。
-  private refresh(): void {
-    try { this.current = this.build(); } catch { return; }
-    // 已有待发通知时只更新快照，由该通知带上最新内容，避免与立即通知背靠背重绘。
+  // 低频纯内存字段更新（容量、本地剩余、账号资料）：不查 SQLite，立即更新当前快照并按节流通知界面。
+  private syncMemory(): void {
+    try { this.current = this.build(false); } catch { return; }
+    this.schedule(false);
+  }
+  // 合并通知：在 flushMs 窗口内不再提前重建快照，真正刷出时才构建并通知界面。
+  private schedule(dbChanged: boolean, immediate = false): void {
+    if (dbChanged) this.dbDirty = true;
+    if (immediate) {
+      if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null; }
+      this.flush(); return;
+    }
     if (this.flushTimer) return;
     const wait = (this.options.flushMs ?? 100) - (this.now() - this.lastFlush);
     if (wait <= 0) { this.flush(); return; }
     this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(); }, wait);
   }
-  private flush(): void { this.lastFlush = this.now(); for (const listener of this.listeners) listener(); }
+  private flush(): void {
+    const checkDb = this.dbDirty;
+    this.dbDirty = false;
+    try { this.current = this.build(checkDb); } catch { return; }
+    this.lastFlush = this.now();
+    for (const listener of this.listeners) listener();
+  }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Text, useInput, usePaste, useWindowSize } from "ink";
 import type { TuiController } from "./controller";
 import { createTheme, type Theme } from "./theme";
@@ -34,7 +34,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   const snapshot = useSyncExternalStore(controller.subscribe, controller.snapshot);
   const [screen, setScreen] = useState<Screen>({ kind: "main" });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
+  const offsetRef = useRef(0);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState("");
   const [pasteMessage, setPasteMessage] = useState<string | null>(null);
@@ -42,23 +42,40 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   // 事件区展开状态只在本次界面中保存。
   const [logExpanded, setLogExpanded] = useState(false);
 
-  const rows = useMemo(() => buildRows({ shares: snapshot.shares, files: snapshot.files, expanded, userPaused: snapshot.userPaused, missing: snapshot.localMissing, releasing: snapshot.releasing }), [snapshot, expanded]);
+  const rows = useMemo(
+    () => buildRows({ shares: snapshot.shares, files: snapshot.files, expanded, userPaused: snapshot.userPaused, missing: snapshot.localMissing, releasing: snapshot.releasing }),
+    [snapshot.shares, snapshot.files, expanded, snapshot.userPaused, snapshot.localMissing, snapshot.releasing],
+  );
+  // 记忆化索引映射：方向键滚动时 O(1) 定位选中行，避免全表线性扫描。
+  const { keyToIndex, firstFileIndex, firstSelectableIndex } = useMemo(() => {
+    const map = new Map<string, number>();
+    let firstFile = -1, firstSelectable = -1;
+    for (let i = 0; i < rows.length; i++) {
+      const item = rows[i]!;
+      if (!selectable(item)) continue;
+      map.set(item.key, i);
+      if (firstSelectable < 0) firstSelectable = i;
+      if (firstFile < 0 && item.kind === "file") firstFile = i;
+    }
+    return { keyToIndex: map, firstFileIndex: firstFile, firstSelectableIndex: firstSelectable };
+  }, [rows]);
+  const shareById = useMemo(() => new Map(snapshot.shares.map(share => [share.id, share])), [snapshot.shares]);
   // 分组行不可选中：默认选第一个文件，没有文件时选第一个分享。
-  const found = rows.findIndex(row => row.key === selectedKey && selectable(row));
-  const firstFile = rows.findIndex(row => row.kind === "file");
-  const selected = found >= 0 ? found : firstFile >= 0 ? firstFile : Math.max(0, rows.findIndex(selectable));
+  const found = selectedKey !== null ? (keyToIndex.get(selectedKey) ?? -1) : -1;
+  const selected = found >= 0 ? found : firstFileIndex >= 0 ? firstFileIndex : Math.max(0, firstSelectableIndex);
   const current = rows[selected];
   const row = selectable(current) ? current : undefined;
   // 只要队列暂停或存在单项暂停，P 就是“全部开始”。
-  const anyPaused = snapshot.userPaused || snapshot.shares.some(item => item.paused) || Object.values(snapshot.files).some(files => files.some(file => file.paused));
+  const anyPaused = useMemo(() => snapshot.userPaused || snapshot.shares.some(item => item.paused)
+    || Object.values(snapshot.files).some(files => files.some(file => file.paused)), [snapshot.userPaused, snapshot.shares, snapshot.files]);
   const selectedPaused = (item: Row) => item.kind === "share" ? item.share.paused
-    : item.file.paused || !!snapshot.shares.find(share => share.id === item.shareId)?.paused;
+    : item.file.paused || !!shareById.get(item.shareId)?.paused;
   const overlayLines = screen.kind === "confirm" || screen.kind === "quit" ? CONFIRM_LINES : screen.kind === "paste" ? PASTE_BOX_LINES : screen.kind === "passCode" ? PASS_CODE_LINES : 0;
   const { listHeight } = panelLayout(size, snapshot, overlayLines, logExpanded);
-  // 选中某组的第一个分享并滚到顶部时，把该组的目录行一起显示出来。
-  const scrolled = scrollOffset(offset, selected, listHeight, rows.length);
+  // 选中某组的第一个分享并滚到顶部时，把该组的目录行一起显示出来；用 ref 记录偏移避免滚动触发二次渲染。
+  const scrolled = scrollOffset(offsetRef.current, selected, listHeight, rows.length);
   const effectiveOffset = scrolled === selected && selected > 0 && listHeight > 1 && rows[selected - 1]?.kind === "group" ? scrolled - 1 : scrolled;
-  useEffect(() => { if (effectiveOffset !== offset) setOffset(effectiveOffset); }, [effectiveOffset, offset]);
+  offsetRef.current = effectiveOffset;
 
   // 跳过分组行：先按移动方向找，到头后反向找。
   const select = (index: number, step: 1 | -1) => {
@@ -139,7 +156,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     else if (input === "X") askReleaseAll();
     else if (input === "p" && row) {
       // 选中项暂停或继续；文件自己未暂停但所属分享暂停时，继续该分享。
-      const share = snapshot.shares.find(item => item.id === (row.kind === "share" ? row.share.id : row.shareId));
+      const share = shareById.get(row.kind === "share" ? row.share.id : row.shareId);
       const target = row.kind === "share" ? row.share.id : row.file.paused || !share?.paused ? row.file.id : share.id;
       void run(selectedPaused(row) ? { kind: "resumeTask", id: target } : { kind: "pauseTask", id: target });
     } else if (input === "P") void run(anyPaused ? { kind: "startAll" } : { kind: "pauseQueue" });
@@ -257,7 +274,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     return <Text {...theme.paint("warning")}>{t().main.tooSmall(size.columns, size.rows, MIN_COLUMNS, MIN_ROWS)}</Text>;
   }
   if (screen.kind === "detail" && detailFile) {
-    const share = snapshot.shares.find(item => item.id === detailFile.shareId);
+    const share = shareById.get(detailFile.shareId);
     return <DetailPage file={detailFile} shareTitle={share?.title ?? detailFile.shareId} targetPath={controller.targetPath(detailFile.id)} userPaused={snapshot.userPaused}
       missing={snapshot.localMissing.has(detailFile.id)} releasing={snapshot.releasing.has(detailFile.id)} size={size} theme={theme} />;
   }

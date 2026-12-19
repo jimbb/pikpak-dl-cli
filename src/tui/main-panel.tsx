@@ -136,7 +136,8 @@ export function MainPanel({ snapshot, rows, selected, offset, size, theme, overl
   const working = !snapshot.stopping && !snapshot.userPaused && !snapshot.systemPause;
   const scanning = !snapshot.stopping && !(snapshot.systemPause && scanBlockingPauses.includes(snapshot.systemPause.reason));
   const moving = (row: ListRow) => row.kind === "file" ? working && !!row.look.active : row.kind === "share" && scanning && shareScanning(row.share) && row.counts.total === 0;
-  const frame = useSpinner(rows.some(moving));
+  const visible = rows.slice(offset, offset + listHeight);
+  const frame = useSpinner(visible.some(moving));
   return (
     <Box flexDirection="column" height={size.rows} paddingX={1}>
       <Header snapshot={snapshot} theme={theme} width={width} />
@@ -145,7 +146,7 @@ export function MainPanel({ snapshot, rows, selected, offset, size, theme, overl
       <Box flexDirection="column" height={listHeight}>
         {rows.length === 0
           ? <Text {...theme.paint("muted")}>{t().main.empty}</Text>
-          : rows.slice(offset, offset + listHeight).map((row, index) =>
+          : visible.map((row, index) =>
             <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} frame={moving(row) ? frame : null} />)}
       </Box>
       {overlay}
