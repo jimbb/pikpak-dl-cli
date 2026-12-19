@@ -4,7 +4,7 @@ import type { LocalFileSystem, LocalFile } from "../platform/files";
 import { configuredExistingFiles } from "../download/existing-files";
 import type { FileRecord, ReleaseTarget, Store } from "../state/store";
 import { Drive, definitelyMissing } from "../pikpak/drive";
-import { Restore, RestoreSpaceError } from "../pikpak/restore";
+import { Restore, RestoreCopyMissingError, RestoreSpaceError } from "../pikpak/restore";
 import { SpaceManager, type ReleaseOutcome } from "../pikpak/space";
 import { scanShare, ShareScanError } from "../pikpak/shares";
 import { ProviderError } from "../pikpak/protocol";
@@ -61,6 +61,8 @@ export class Engine {
   private cloudQueue: Promise<unknown> = Promise.resolve();
   // 转存锁（presave-on-intake 决策 2）：预先转存与串行步骤的转存依次进行，空间计划不会把同一份剩余容量分给两个文件。
   private saveQueue: Promise<void> = Promise.resolve();
+  // 本地目录准备锁：预先转存的同名跳过检查与串行步骤/下载池避免并发创建同一分享的目录记录。
+  private workspaceQueue: Promise<unknown> = Promise.resolve();
   // 预先转存（presave-on-intake）：正在转存的文件、中断控制器与本次结果；空间不足时到 presaveWaitUntil 之前不再尝试。
   private presaveTarget: ActiveTarget | null = null;
   private presaveHalt: AbortController | null = null;
@@ -119,6 +121,11 @@ export class Engine {
   private exclusive<T>(action: () => Promise<T>): Promise<T> {
     const result = this.cloudQueue.then(action);
     this.cloudQueue = result.then(() => {}, () => {});
+    return result;
+  }
+  private serializeWorkspace<T>(action: () => Promise<T>): Promise<T> {
+    const result = this.workspaceQueue.then(action);
+    this.workspaceQueue = result.then(() => {}, () => {});
     return result;
   }
   // 转存锁：按请求顺序依次执行；等待中被中断时立即放弃，不等前一个转存结束，也不打乱后面的顺序。
@@ -260,8 +267,13 @@ export class Engine {
     if (this.store.delivery(account, current.id)) return false;
     let workspace: FileWorkspace | undefined;
     try {
-      workspace = await this.local(current);
-      const plan = await workspace.prepare(current);
+      const prepared = await this.serializeWorkspace(async () => {
+        const opened = await this.openWorkspace(current);
+        try { return { workspace: opened, plan: await opened.prepare(current) }; }
+        catch (error) { await opened.close(); throw error; }
+      });
+      workspace = prepared.workspace;
+      const plan = prepared.plan;
       const directory = await workspace.directory(plan.parent);
       let existing: LocalFile;
       try { existing = await directory.file(plan.name, false, true); } catch { return false; }
@@ -280,9 +292,19 @@ export class Engine {
       } finally { await existing.close(); }
     } finally { await workspace?.close(); }
   }
-  private async local(file: FileRecord): Promise<FileWorkspace> {
+  private async openWorkspace(file: FileRecord): Promise<FileWorkspace> {
     try { return await FileWorkspace.open(this.store, this.drive.accountId, file.shareId, this.filesystem); }
     catch (error) { this.pause("target_unavailable", file.id); throw error; }
+  }
+  private local(file: FileRecord): Promise<FileWorkspace> {
+    return this.serializeWorkspace(() => this.openWorkspace(file));
+  }
+  private prepareLocal(file: FileRecord): Promise<FileWorkspace> {
+    return this.serializeWorkspace(async () => {
+      const workspace = await this.openWorkspace(file);
+      try { await workspace.prepare(file); return workspace; }
+      catch (error) { await workspace.close(); throw error; }
+    });
   }
   async resumeLocalPause(signal?: AbortSignal): Promise<void> {
     this.store.recheckCancelledPause(this.drive.accountId);
@@ -327,21 +349,39 @@ export class Engine {
       let workspace: FileWorkspace | undefined;
       try {
         if (operation.kind === "restore") {
-          if (!operation.payload.sent) this.store.updateOperation(this.drive.accountId, operation.id, { status: "confirmed", payload: { outcome: "not_submitted" } });
-          else await this.restore.ensure(file, signal);
+          if (!operation.payload.sent) {
+            this.store.updateOperation(this.drive.accountId, operation.id, { status: "confirmed", payload: { outcome: "not_submitted" } });
+            this.store.recoverAttention(this.drive.accountId, file.id, "ready");
+          } else {
+            await this.restore.ensure(file, signal);
+            this.store.recoverAttention(this.drive.accountId, file.id, "ready");
+          }
         } else if (operation.kind === "delete") await this.exclusive(() => this.space.reconcile(operation, 0n, signal));
         else {
-          workspace = await FileWorkspace.open(this.store, this.drive.accountId, file.shareId, this.filesystem);
-          if (!await reconcilePublication(this.store, this.drive.accountId, file, workspace, signal) && !file.cancelled && !this.store.share(this.drive.accountId, file.shareId).cancelled) {
-            const delivery = this.store.delivery(this.drive.accountId, file.id)!;
-            await publishVerified(this.store, this.drive.accountId, file, workspace, { gcid: file.gcid, sha256: delivery.sha256! }, signal);
+          workspace = await this.serializeWorkspace(() => FileWorkspace.open(this.store, this.drive.accountId, file.shareId, this.filesystem));
+          if (file.state === "needs_attention") this.store.transition(this.drive.accountId, file.id, "reconciling");
+          const current = this.store.file(this.drive.accountId, file.id);
+          if (!await reconcilePublication(this.store, this.drive.accountId, current, workspace, signal) && !current.cancelled && !this.store.share(this.drive.accountId, current.shareId).cancelled) {
+            const delivery = this.store.delivery(this.drive.accountId, current.id)!;
+            await publishVerified(this.store, this.drive.accountId, current, workspace, { gcid: current.gcid, sha256: delivery.sha256! }, signal);
           }
         }
       } catch (error) {
         if (signal.aborted) return;
         // 转存被服务端以空间不足拒绝：文件已记为等待云端空间，不需要核对。
         if (error instanceof RestoreSpaceError) continue;
+        // 已完成的转存结果已明确不在云盘中：旧意图已确认，按有限重试恢复排队重新转存。
+        if (error instanceof RestoreCopyMissingError) {
+          const current = this.store.file(this.drive.accountId, file.id);
+          if (!current.cancelled && current.state !== "completed") this.store.resaveMissing(this.drive.accountId, file.id);
+          continue;
+        }
         if (error instanceof AppError && ["authorization_failed", "credentials_unavailable", "login_required"].includes(error.code)) { this.pause("authentication"); return; }
+        if ((error as { code?: string }).code === "EBUSY" && operation.kind === "publish") {
+          const latest = this.store.file(this.drive.accountId, file.id);
+          if (latest.state === "needs_attention") this.store.transition(this.drive.accountId, file.id, "reconciling");
+          if (latest.state !== "completed") { this.store.transientFailure(this.drive.accountId, file.id, "local_file_busy"); continue; }
+        }
         if (operation.kind !== "delete" && file.state !== "completed") this.store.fileError(this.drive.accountId, file.id, "operation_needs_reconciliation", true);
         this.event({ type: "attention", id: file.id, reason: "operation_needs_reconciliation" });
       } finally { await workspace?.close(); }
@@ -451,6 +491,9 @@ export class Engine {
     let workspace: FileWorkspace | undefined;
     try {
       if (["discovered", "retry_wait", "waiting_space"].includes(file.state)) { this.store.transition(account, file.id, "ready"); file = this.store.file(account, file.id); }
+      else if (file.state === "reconciling" && !this.store.delivery(account, file.id)?.sha256 && !this.store.operationFor(account, file.id, "restore")?.payload.sent) {
+        this.store.transition(account, file.id, "ready"); file = this.store.file(account, file.id);
+      }
       if (await this.skipExisting(file, signal)) return true;
       if (file.state === "publishing" || (file.state === "reconciling" && this.store.delivery(account, file.id)?.sha256)) {
         const target = file;
@@ -478,7 +521,7 @@ export class Engine {
           }
         }
         if (!copy && file.size > (await this.drive.quota(signal)).limit) { this.store.fileError(account, file.id, "file_exceeds_cloud_capacity"); return true; }
-        workspace = await this.local(file);
+        workspace = await this.prepareLocal(file);
         const remaining = await remainingBytes(this.store, account, file, workspace, signal);
         if (await workspace.freeBytes() < remaining + 1048576n) { this.pause("local_space", file.id); return false; }
         if (!copy) {
@@ -559,14 +602,20 @@ export class Engine {
     const code = (error as { code?: string }).code;
     if (this.store.paused(account)) return false;
     if (code === "ENOSPC") this.pause("local_space", file.id);
+    else if (code === "EBUSY") this.store.transientFailure(account, file.id, "local_file_busy", Date.now(), progressed);
     else if (["EACCES", "EROFS", "ENODEV", "native-session-closed"].includes(code ?? (error instanceof Error ? error.message : ""))) this.pause("target_unavailable", file.id);
     else if (error instanceof AppError && ["authorization_failed", "login_required", "credentials_unavailable", "account_mismatch"].includes(error.code)) this.pause("authentication");
     else if ((error instanceof ShareScanError && error.code === "access_required") || (error instanceof AppError && error.code === "share_access_required")) {
       if (this.store.share(account, file.shareId).secretRef === accessReference) this.store.fileError(account, file.id, "access_required");
     } else if (error instanceof ShareScanError) this.store.fileError(account, file.id, error.code);
     else if (error instanceof RestoreSpaceError) this.presaveWaitUntil = Date.now() + 60000;
+    else if (error instanceof RestoreCopyMissingError) this.store.resaveMissing(account, file.id);
     else if ((error instanceof DownloadError && error.code === "version_changed") || (error instanceof Error && error.message === "source-version-changed")) {
       this.store.fileError(account, file.id, "version_changed"); this.store.requestRescan(account, file.shareId);
+    } else if (definitelyMissing(error) && current.state !== "publishing") {
+      const copy = this.store.copyForFile(account, file.id);
+      if (copy) { this.store.copyState(account, copy.id, "deleted"); this.store.resaveMissing(account, file.id); }
+      else this.store.fileError(account, file.id, "needs_reconciliation", true);
     } else if (current.state === "publishing" || error instanceof AppError || (error instanceof ProviderError && error.status === 404)) this.store.fileError(account, file.id, "needs_reconciliation", true);
     else if (error instanceof DownloadError || error instanceof ProviderError) {
       if ((error instanceof DownloadError && error.code === "traffic_quota") || (error instanceof ProviderError && (error.status === 402 || ["download_quota_exceeded", "download_traffic_not_enough", "download_flow_not_enough", "traffic_limit_exceeded"].includes(error.reason)))) this.pause("traffic_quota", file.id);

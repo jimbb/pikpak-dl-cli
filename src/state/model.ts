@@ -11,7 +11,7 @@ export type Counts = { total: number; completed: number; cancelled: number; fail
 const edges: Record<FileState, readonly FileState[]> = {
   discovered: ["ready", "failed", "needs_attention"],
   ready: ["saving", "downloading", "waiting_space", "retry_wait", "failed", "needs_attention"],
-  saving: ["awaiting_remote", "reconciling"],
+  saving: ["awaiting_remote", "reconciling", "ready"],
   awaiting_remote: ["downloading", "retry_wait", "reconciling", "failed"],
   downloading: ["verifying", "retry_wait", "failed", "needs_attention"],
   verifying: ["downloading", "publishing", "retry_wait", "failed", "needs_attention"],
@@ -20,7 +20,7 @@ const edges: Record<FileState, readonly FileState[]> = {
   waiting_space: ["ready", "failed"],
   retry_wait: ["ready", "downloading", "failed"],
   failed: ["ready"],
-  reconciling: ["awaiting_remote", "downloading", "completed", "needs_attention"],
+  reconciling: ["awaiting_remote", "downloading", "completed", "needs_attention", "ready"],
   needs_attention: ["ready", "reconciling"],
 };
 

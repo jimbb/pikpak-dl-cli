@@ -463,3 +463,140 @@ test.if(nativeFiles)("分段下载升级上报的限流走账号限流路径，�
   } finally { await f.close(); }
 }, 60000);
 
+test.if(nativeFiles)("发布遇本地文件短暂占用（EBUSY）按临时占用重试，释放后无需重下直接完成", async () => {
+  const f = await fixture(1); const signal = new AbortController().signal;
+  let busy = true;
+  const wrap = (dir: Awaited<ReturnType<LocalFileSystem["root"]>>): Awaited<ReturnType<LocalFileSystem["root"]>> & { inner: typeof dir } => ({
+    inner: dir, identity: () => dir.identity(), freeBytes: () => dir.freeBytes(),
+    child: async (name, create) => wrap(await dir.child(name, create)),
+    file: (name, create, readOnly) => dir.file(name, create, readOnly),
+    publish: async (name, target, targetName) => {
+      if (busy) { busy = false; throw Object.assign(Error("EBUSY"), { code: "EBUSY" }); }
+      return dir.publish(name, (target as { inner?: typeof dir }).inner ?? target, targetName);
+    },
+    removeFile: (name, expected) => dir.removeFile(name, expected), sync: () => dir.sync(), close: () => dir.close(),
+  });
+  const fs: LocalFileSystem = { root: async path => wrap(await localFiles().root(path)), close: async () => {} };
+  const engine = new Engine(f.store, f.secrets, new Drive(f.api, "account"), fs, () => {}, f.fetch, async () => {});
+  try {
+    await engine.scan(signal);
+    await engine.step(signal);
+    const file = f.store.files("account")[0]!;
+    expect(file.state).toBe("reconciling"); expect(file.lastError).toBe("local_file_busy");
+    const db = new Database(join(f.root, "db.sqlite")); db.exec("UPDATE files SET retry_at=0 WHERE id='" + file.id + "'"); db.close();
+    await engine.step(signal);
+    expect(f.store.file("account", file.id)).toMatchObject({ state: "completed", lastError: null });
+    expect(f.state.saves).toBe(1);
+    expect(await readFile(f.store.delivery("account", file.id)!.targetPath)).toEqual(f.sources[0]!.bytes);
+  } finally { await f.close(); }
+});
+
+test.if(nativeFiles)("启动核对可恢复处于 needs_attention 的发布与转存任务，并处理云端已删副本", async () => {
+  // 1) 发布曾失败落入 needs_attention：重启核对迁回 reconciling 并完成发布。
+  const pub = await fixture(1); const signal = new AbortController().signal;
+  let failPublish = true;
+  const wrapPub = (dir: Awaited<ReturnType<LocalFileSystem["root"]>>): Awaited<ReturnType<LocalFileSystem["root"]>> & { inner: typeof dir } => ({
+    inner: dir, identity: () => dir.identity(), freeBytes: () => dir.freeBytes(),
+    child: async (name, create) => wrapPub(await dir.child(name, create)),
+    file: (name, create, readOnly) => dir.file(name, create, readOnly),
+    publish: async (name, target, targetName) => {
+      if (failPublish) { failPublish = false; throw Error("native-failure"); }
+      return dir.publish(name, (target as { inner?: typeof dir }).inner ?? target, targetName);
+    },
+    removeFile: (name, expected) => dir.removeFile(name, expected), sync: () => dir.sync(), close: () => dir.close(),
+  });
+  const pubFs: LocalFileSystem = { root: async path => wrapPub(await localFiles().root(path)), close: async () => {} };
+  const pubEngine = new Engine(pub.store, pub.secrets, new Drive(pub.api, "account"), pubFs, () => {}, pub.fetch, async () => {});
+  try {
+    await pubEngine.scan(signal);
+    await pubEngine.step(signal);
+    const file = pub.store.files("account")[0]!;
+    expect(file.state).toBe("needs_attention");
+    await pubEngine.reconcile(signal);
+    expect(pub.store.file("account", file.id)).toMatchObject({ state: "completed", lastError: null });
+    expect(await readFile(pub.store.delivery("account", file.id)!.targetPath)).toEqual(pub.sources[0]!.bytes);
+  } finally { await pub.close(); }
+
+  // 2) 转存曾落入 needs_attention 且云端副本后来已被删除：重启核对确认旧意图、恢复 ready 并重新转存下载完成。
+  const missing = await fixture(1);
+  try {
+    await missing.engine.scan(signal);
+    const file = missing.store.files("account")[0]!;
+    missing.store.transition("account", file.id, "ready");
+    const op = missing.store.beginOperation("account", file.id, "restore", { sent: true, deadline: Date.now() + 60000, polls: 0 });
+    missing.store.updateOperation("account", op, { status: "attention", taskId: "task-missing" });
+    missing.store.fileError("account", file.id, "operation_needs_reconciliation", true);
+    const baseRequest = missing.api.request;
+    missing.api.request = async (account, path, init, before) => {
+      if (path.endsWith("/tasks/task-missing")) return { id: "task-missing", type: "restore", phase: "PHASE_TYPE_COMPLETE", params: { trace_file_ids: { [file.sourceId]: "gone-copy" } } };
+      if (path.endsWith("/files/gone-copy")) throw new ProviderError("drive", "file_not_found", 404);
+      return baseRequest(account, path, init, before);
+    };
+    const engine = new Engine(missing.store, missing.secrets, new Drive(missing.api, "account"), localFiles(), () => {}, missing.fetch, async () => {});
+    await engine.reconcile(signal);
+    expect(missing.store.unresolved("account")).toEqual([]);
+    expect(missing.store.file("account", file.id)).toMatchObject({ state: "ready", lastError: null });
+    await engine.step(signal);
+    expect(missing.store.file("account", file.id).state).toBe("completed");
+  } finally { await missing.close(); }
+});
+
+test.if(nativeFiles)("下载期间刷新元数据遇到 404 file_not_found 触发有界重新转存而非待核对", async () => {
+  const f = await fixture(1); const signal = new AbortController().signal;
+  let reads = 0;
+  const baseRequest = f.api.request;
+  f.api.request = async (account, path, init, before) => {
+    if (path.endsWith("/files/copy-1") && ++reads === 2) {
+      f.state.cloud.delete("copy-1"); f.state.usage = 10n;
+      throw new ProviderError("drive", "file_not_found", 404);
+    }
+    return baseRequest(account, path, init, before);
+  };
+  const engine = new Engine(f.store, f.secrets, new Drive(f.api, "account"), localFiles(), () => {}, f.fetch, async () => {});
+  try {
+    await engine.scan(signal);
+    await engine.step(signal);
+    const file = f.store.files("account")[0]!;
+    expect(file.state).toBe("ready"); expect(file.retries).toBe(1n); expect(file.lastError).toBeNull();
+    await engine.step(signal);
+    expect(f.store.file("account", file.id).state).toBe("completed");
+    expect(f.state.saves).toBe(2);
+  } finally { await f.close(); }
+});
+
+test.if(nativeFiles)("reconciling 状态遇临时网络错误时保留核对状态并退避，不触发数据库暂停", async () => {
+  const f = await fixture(1); const signal = new AbortController().signal;
+  try {
+    await f.engine.scan(signal);
+    const file = f.store.files("account")[0]!;
+    f.store.transition("account", file.id, "ready");
+    const op = f.store.beginOperation("account", file.id, "restore", { sent: true, deadline: Date.now() + 60000, polls: 0 });
+    f.store.updateOperation("account", op, { status: "submitted", taskId: "task-net" });
+    f.store.fileError("account", file.id, "needs_reconciliation", true);
+    f.store.retry("account", file.id);
+    expect(f.store.file("account", file.id).state).toBe("reconciling");
+    const baseRequest = f.api.request;
+    f.api.request = async (account, path, init, before) => {
+      if (path.endsWith("/tasks/task-net")) throw new ProviderError("drive", "network-error");
+      return baseRequest(account, path, init, before);
+    };
+    const engine = new Engine(f.store, f.secrets, new Drive(f.api, "account"), localFiles(), () => {}, f.fetch, async () => {});
+    expect(await engine.step(signal)).toBe(true);
+    expect(f.store.paused("account")).toBeNull();
+    expect(f.store.file("account", file.id)).toMatchObject({ state: "reconciling", lastError: "remote_request_failed", retries: 1n });
+  } finally { await f.close(); }
+});
+
+test.if(nativeFiles)("预先转存同名跳过与串行步骤并发准备同一分享目录时不发生竞争", async () => {
+  const f = await fixture(2); f.state.limit = 10n ** 9n; const signal = new AbortController().signal;
+  f.store.setConfig("existing_files", "skip-size");
+  try {
+    await f.engine.scan(signal);
+    await Promise.all([f.engine.presave(signal), f.engine.step(signal)]);
+    expect(f.store.paused("account")).toBeNull();
+    for (let i = 0; i < 6 && await advance(f.engine, signal); i++) {}
+    expect(f.store.summary("account", f.share.id)).toMatchObject({ status: "completed", total: 2, completed: 2 });
+  } finally { await f.close(); }
+});
+
+

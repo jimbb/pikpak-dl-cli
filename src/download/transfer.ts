@@ -177,7 +177,14 @@ export async function download(store: Store, accountId: string, file: FileRecord
       const readBack = await hashFile(local, file.size, signal);
       if (readBack.gcid !== file.gcid || readBack.sha256 !== digest.sha256) throw new DownloadError("integrity_mismatch");
     }
-    await local.sync(); await local.close(); closed = true;
+    await local.sync();
+    const finalInfo = await local.info();
+    if (finalInfo.size !== file.size) throw new DownloadError("integrity_mismatch");
+    const bound = store.delivery(accountId, file.id);
+    if (bound?.volume === finalInfo.identity.volume && bound.identity !== null && bound.identity !== finalInfo.identity.file) {
+      store.rebindDeliveryIdentity(accountId, file.id, finalInfo.identity);
+    }
+    await local.close(); closed = true;
     await publishVerified(store, accountId, file, workspace, digest, signal, undefined, { verified: true });
   } catch (error) {
     if (!closed && error instanceof DownloadError && error.code === "integrity_mismatch") {

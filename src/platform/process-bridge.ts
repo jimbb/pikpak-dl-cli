@@ -38,7 +38,7 @@ export class ProcessBridge {
     } catch { await this.close(); throw Error("native-session-closed"); }
     finally { clearTimeout(timeout); }
     if (result.ok !== true) {
-      const code = ["EEXIST", "ENOENT", "ENOSPC", "EACCES", "unsafe-path"].includes(String(result.code)) ? String(result.code) : "native-failure";
+      const code = ["EEXIST", "ENOENT", "ENOSPC", "EACCES", "EBUSY", "unsafe-path"].includes(String(result.code)) ? String(result.code) : "native-failure";
       throw Object.assign(Error(code), { code });
     }
     return result.value;

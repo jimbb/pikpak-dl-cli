@@ -30,12 +30,22 @@ export async function reconcilePublication(store: Store, accountId: string, file
   catch (error) { if ((error as { code?: string }).code === "ENOENT") return false; throw error; }
   try {
     const info = await existing.info();
-    if (!sameIdentity(info.identity, { volume: delivery.volume, file: delivery.identity }) || info.size !== file.size) throw new AppError("needs_reconciliation");
-    if (!options.trustContent) {
+    if (info.identity.volume !== delivery.volume || info.size !== file.size) throw new AppError("needs_reconciliation");
+    const identityMatched = sameIdentity(info.identity, { volume: delivery.volume, file: delivery.identity });
+    if (!identityMatched) {
+      // exFAT/FAT32 等文件系统在同卷改名后可能变更文件索引：只有临时文件已不存在且目标内容完整通过 GCID 与 SHA-256 校验时才接受。
+      const tempDirectory = await workspace.directory(plan.tempParent);
+      let tempPresent = true;
+      try { const temp = await tempDirectory.file(plan.tempName, false, true); await temp.close(); }
+      catch (error) { if ((error as { code?: string }).code === "ENOENT") tempPresent = false; else throw error; }
+      if (tempPresent) throw new AppError("needs_reconciliation");
+    }
+    if (!options.trustContent || !identityMatched) {
       const hash = await hashFile(existing, file.size, signal);
       if (hash.sha256 !== delivery.sha256 || hash.gcid !== file.gcid) throw new AppError("needs_reconciliation");
     }
     await target.sync();
+    if (!identityMatched) store.rebindDeliveryIdentity(accountId, file.id, info.identity);
     store.completePublication(accountId, file.id, info.identity, delivery.sha256);
     return true;
   } finally { await existing.close(); }

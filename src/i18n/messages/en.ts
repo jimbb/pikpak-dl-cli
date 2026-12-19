@@ -159,6 +159,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     interrupted: { reason: "The operation was interrupted", advice: "Press r to retry." },
     invalid_metadata: { reason: "The share returned incomplete file information", advice: "Press r to retry later; the share may have changed." },
     invalid_name: { reason: "A file name in the share is not recognized", advice: "The entry was skipped; you can handle it in PikPak manually." },
+    local_file_busy: { reason: "The local file is temporarily in use by another program", advice: "It will retry automatically once antivirus or Explorer releases the file; if it keeps failing, close the program using it and press r to retry." },
     local_operation_failed: { reason: "A local file operation failed", advice: "Check the download folder's permissions and disk, then press r to retry." },
     needs_reconciliation: { reason: "The result of a cloud or local operation is unknown and needs checking", advice: "Restarting checks it automatically; if it still cannot be confirmed, press r to retry or cancel." },
     network_failure: { reason: "The network connection was lost", advice: "Check your network or proxy, then press r to retry; progress is saved." },

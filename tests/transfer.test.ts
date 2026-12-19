@@ -297,3 +297,78 @@ test.if(nativeFiles)("校验与发布不再重复整文件读回：分段路径�
   } finally { await g.close(); }
 }, 120000);
 
+test.if(nativeFiles)("同卷改名或写入后文件索引变化（模拟 exFAT/FAT32）：临时文件已移走且完整校验通过后完成发布", async () => {
+  // 1) 同卷改名后目标返回新的文件索引（与临时文件旧索引不同）：仅在临时文件已不存在且完整重算 GCID+SHA-256 匹配时接受。
+  const base = localFiles();
+  let renamed = false;
+  const wrapDir = (dir: Awaited<ReturnType<LocalFileSystem["root"]>>): Awaited<ReturnType<LocalFileSystem["root"]>> & { inner: typeof dir } => ({
+    inner: dir,
+    identity: () => dir.identity(),
+    freeBytes: () => dir.freeBytes(),
+    child: async (name, create) => wrapDir(await dir.child(name, create)),
+    file: async (name, create, readOnly) => {
+      const handle = await dir.file(name, create, readOnly);
+      return {
+        info: async () => {
+          const current = await handle.info();
+          if (renamed && !name.endsWith(".pikpak-part")) return { ...current, identity: { volume: current.identity.volume, file: "exfat-renamed-index:1" } };
+          return current;
+        },
+        read: (pos, len) => handle.read(pos, len), write: (pos, data) => handle.write(pos, data),
+        truncate: size => handle.truncate(size), sync: () => handle.sync(), close: () => handle.close(),
+      };
+    },
+    publish: async (name, target, targetName) => {
+      const ok = await dir.publish(name, (target as { inner?: typeof dir }).inner ?? target, targetName);
+      if (ok) renamed = true;
+      return ok;
+    },
+    removeFile: (name, expected) => dir.removeFile(name, expected),
+    sync: () => dir.sync(),
+    close: () => dir.close(),
+  });
+  const exfatRename: LocalFileSystem = { root: async path => wrapDir(await base.root(path)), close: async () => {} };
+  const f = await fixture(Buffer.from("exfat-rename-verified-bytes"), exfatRename);
+  try {
+    await download(f.store, "account", f.file, f.copy, f.workspace, f.metadata, new AbortController().signal, undefined, rangeTransport(f.content));
+    expect(f.store.file("account", f.file.id).state).toBe("completed");
+    expect(f.store.delivery("account", f.file.id)?.identity).toBe("exfat-renamed-index:1");
+    expect(await readFile(f.store.delivery("account", f.file.id)!.targetPath)).toEqual(f.content);
+  } finally { await f.close(); }
+
+  // 2) 写入数据后同一已打开句柄返回新的文件索引：在关闭句柄前同步更新身份，随后顺利发布。
+  let written = false;
+  const wrapWriteDir = (dir: Awaited<ReturnType<LocalFileSystem["root"]>>): Awaited<ReturnType<LocalFileSystem["root"]>> & { inner: typeof dir } => ({
+    inner: dir,
+    identity: () => dir.identity(),
+    freeBytes: () => dir.freeBytes(),
+    child: async (name, create) => wrapWriteDir(await dir.child(name, create)),
+    file: async (name, create, readOnly) => {
+      const handle = await dir.file(name, create, readOnly);
+      return {
+        info: async () => {
+          const current = await handle.info();
+          if (written) return { ...current, identity: { volume: current.identity.volume, file: "exfat-written-index:2" } };
+          return current;
+        },
+        read: (pos, len) => handle.read(pos, len),
+        write: async (pos, data) => { await handle.write(pos, data); written = true; },
+        truncate: size => handle.truncate(size), sync: () => handle.sync(), close: () => handle.close(),
+      };
+    },
+    publish: (name, target, targetName) => dir.publish(name, (target as { inner?: typeof dir }).inner ?? target, targetName),
+    removeFile: (name, expected) => dir.removeFile(name, expected),
+    sync: () => dir.sync(),
+    close: () => dir.close(),
+  });
+  const exfatWrite: LocalFileSystem = { root: async path => wrapWriteDir(await base.root(path)), close: async () => {} };
+  const g = await fixture(Buffer.from("exfat-write-verified-bytes"), exfatWrite);
+  try {
+    await download(g.store, "account", g.file, g.copy, g.workspace, g.metadata, new AbortController().signal, undefined, rangeTransport(g.content));
+    expect(g.store.file("account", g.file.id).state).toBe("completed");
+    expect(g.store.delivery("account", g.file.id)?.identity).toBe("exfat-written-index:2");
+    expect(await readFile(g.store.delivery("account", g.file.id)!.targetPath)).toEqual(g.content);
+  } finally { await g.close(); }
+});
+
+

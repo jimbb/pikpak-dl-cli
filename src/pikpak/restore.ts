@@ -2,13 +2,16 @@ import { loadShareAccess } from "../auth/share-access";
 import { AppError } from "../errors";
 import type { SecretStore } from "../platform/types";
 import type { CopyRecord, FileRecord, Store } from "../state/store";
-import { Drive, object, integer, validId, remoteFile } from "./drive";
+import { Drive, definitelyMissing, object, integer, validId, remoteFile } from "./drive";
 import { requireShareAccess } from "./shares";
 import { ProviderError, serverTime } from "./protocol";
 import { creationEvidence, mappedCopy } from "./ownership";
 
 export class RestoreSpaceError extends Error {
   constructor() { super("file_space_not_enough"); this.name = "RestoreSpaceError"; }
+}
+export class RestoreCopyMissingError extends Error {
+  constructor() { super("remote_copy_missing"); this.name = "RestoreCopyMissingError"; }
 }
 
 export class Restore {
@@ -88,8 +91,13 @@ export class Restore {
           this.store.waitForSpace(account, file.id);
           throw new RestoreSpaceError();
         }
-        if (!operation.payload.sent) this.store.updateOperation(account, operation.id, { status: "confirmed", payload: { outcome: "not_submitted" } });
-        else if (!operation.taskId) {
+        // 服务端明确返回 4xx 拒绝（不含 408 请求超时）或认证失效：未建立转存任务，确认意图并退出 saving，交给既有限流/认证/错误处理。
+        const explicitRejection = (error instanceof AppError && ["authorization_failed", "login_required", "credentials_unavailable", "account_mismatch"].includes(error.code))
+          || (error instanceof ProviderError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408);
+        if (!operation.payload.sent || explicitRejection) {
+          this.store.updateOperation(account, operation.id, { status: "confirmed", payload: { outcome: !operation.payload.sent ? "not_submitted" : "rejected" } });
+          if (this.store.file(account, file.id).state === "saving") this.store.recoverSaving(account, file.id);
+        } else if (!operation.taskId) {
           this.store.updateOperation(account, operation.id, { status: "attention" });
           throw new AppError("needs_reconciliation");
         }
@@ -117,7 +125,15 @@ export class Restore {
         throw new AppError("needs_reconciliation");
       }
       if (task.phase === "PHASE_TYPE_COMPLETE" && destination && destination !== file.sourceId) {
-        const metadata = await this.drive.metadata(destination, signal);
+        let metadata: Record<string, unknown>;
+        try { metadata = await this.drive.metadata(destination, signal); }
+        catch (error) {
+          if (definitelyMissing(error)) {
+            this.store.updateOperation(account, operation.id, { status: "confirmed", payload: { outcome: "copy_missing" } });
+            throw new RestoreCopyMissingError();
+          }
+          throw error;
+        }
         if (metadata.phase === "PHASE_TYPE_COMPLETE") {
           const actual = remoteFile(metadata);
           if (actual.size !== file.size || actual.gcid !== file.gcid) throw new AppError("needs_reconciliation");

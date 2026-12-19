@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 try {
@@ -35,10 +35,19 @@ public static class PikpakLocalFiles {
   public class Info { public Identity identity; public string size; }
   public class Native { public string path, serial, index, created; }
   static Dictionary<string, Entry> entries = new Dictionary<string, Entry>();
+  static bool IsTransientLock(uint error) { return error == 32 || error == 33; }
   static Exception Failure(uint error) {
     string code = error == 80 || error == 183 ? "EEXIST" : error == 2 || error == 3 ? "ENOENT"
-      : error == 112 || error == 39 ? "ENOSPC" : error == 5 ? "EACCES" : "native-failure";
+      : error == 112 || error == 39 ? "ENOSPC" : error == 5 ? "EACCES"
+      : IsTransientLock(error) ? "EBUSY" : "native-failure";
     return new Exception(code);
+  }
+  static bool WaitBeforeRetry(DateTime deadline, ref int delay) {
+    int remaining = (int)(deadline - DateTime.UtcNow).TotalMilliseconds;
+    if (remaining <= 0) return false;
+    System.Threading.Thread.Sleep(Math.Min(delay, remaining));
+    delay = Math.Min(delay * 2, 500);
+    return true;
   }
   static void Name(string value) {
     if (String.IsNullOrEmpty(value) || value == "." || value == ".." || value.IndexOfAny(new char[]{'\\','/',':','\0'}) >= 0) throw new Exception("unsafe-path");
@@ -49,7 +58,7 @@ public static class PikpakLocalFiles {
   }
   static string Save(Entry entry) { string id = Guid.NewGuid().ToString(); entries.Add(id, entry); return id; }
   public static string Root(string path) {
-    SafeFileHandle handle = CreateFileW(path, 0x001201BF, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+    SafeFileHandle handle = CreateFileW(path, 0x001201BF, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
     if (handle.IsInvalid) { handle.Dispose(); throw Failure((uint)Marshal.GetLastWin32Error()); }
     try {
       FileInfo info = NativeInfo(handle);
@@ -62,8 +71,7 @@ public static class PikpakLocalFiles {
       return Save(new Entry { Handle=handle, Directory=true, Volume=full.Substring(0,end+1).ToLowerInvariant(), Serial=info.Volume });
     } catch { handle.Dispose(); throw; }
   }
-  static Entry Open(Entry parent, string name, bool directory, bool create, bool readOnly) {
-    if (create && readOnly) throw new Exception("native-failure");
+  static SafeFileHandle OpenHandle(Entry parent, string name, bool directory, bool create, uint access, uint options, DateTime deadline) {
     if (!parent.Directory) throw new Exception("unsafe-path"); Name(name);
     IntPtr buffer = Marshal.StringToHGlobalUni(name), unicodePointer = IntPtr.Zero;
     SafeFileHandle handle = null;
@@ -72,17 +80,33 @@ public static class PikpakLocalFiles {
       UnicodeName unicode = new UnicodeName { Length=(ushort)length, MaximumLength=(ushort)(length+2), Buffer=buffer };
       unicodePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeName))); Marshal.StructureToPtr(unicode, unicodePointer, false);
       Attributes attributes = new Attributes { Length=Marshal.SizeOf(typeof(Attributes)), RootDirectory=parent.Handle.DangerousGetHandle(), ObjectName=unicodePointer, Flags=0x1040 };
-      IoStatus status;
-      int result = NtCreateFile(out handle, directory ? 0x001201BFu : readOnly ? 0x00120089u : 0x0013019Fu, ref attributes, out status, IntPtr.Zero,
-        directory ? 0x10u : 0x80u, 3, create ? 2u : 1u, 0x00200020u | (readOnly ? 0u : 2u) | (directory ? 1u : 0x40u), IntPtr.Zero, 0);
-      if (result < 0 || handle == null || handle.IsInvalid) throw Failure(RtlNtStatusToDosError(result));
+      int delay = 50;
+      while (true) {
+        IoStatus status;
+        int result = NtCreateFile(out handle, access, ref attributes, out status, IntPtr.Zero,
+          directory ? 0x10u : 0x80u, 7u, create ? 2u : 1u, options, IntPtr.Zero, 0);
+        if (result >= 0 && handle != null && !handle.IsInvalid) break;
+        if (handle != null) { handle.Dispose(); handle = null; }
+        uint error = RtlNtStatusToDosError(result);
+        if (!create && IsTransientLock(error) && WaitBeforeRetry(deadline, ref delay)) continue;
+        throw Failure(error);
+      }
       FileInfo info = NativeInfo(handle);
       if ((info.Flags & 0x400) != 0 || info.Volume != parent.Serial || ((info.Flags & 0x10) != 0) != directory || (!directory && info.Links != 1)) throw new Exception("unsafe-path");
+      return handle;
+    } catch { if (handle != null) handle.Dispose(); throw; }
+    finally { Marshal.FreeHGlobal(buffer); if (unicodePointer != IntPtr.Zero) Marshal.FreeHGlobal(unicodePointer); }
+  }
+  static Entry Open(Entry parent, string name, bool directory, bool create, bool readOnly) {
+    if (create && readOnly) throw new Exception("native-failure");
+    uint access = directory ? 0x001201BFu : readOnly ? 0x00120089u : 0x0012019Fu;
+    uint options = 0x00200020u | (readOnly ? 0u : 2u) | (directory ? 1u : 0x40u);
+    SafeFileHandle handle = OpenHandle(parent, name, directory, create, access, options, DateTime.UtcNow.AddMilliseconds(2500));
+    try {
       Entry entry = new Entry { Handle=handle, Directory=directory, Volume=parent.Volume, Serial=parent.Serial };
       if (!directory) entry.Stream = new FileStream(handle, readOnly ? FileAccess.Read : FileAccess.ReadWrite, 65536, false);
       return entry;
-    } catch { if (handle != null) handle.Dispose(); throw; }
-    finally { Marshal.FreeHGlobal(buffer); if (unicodePointer != IntPtr.Zero) Marshal.FreeHGlobal(unicodePointer); }
+    } catch { handle.Dispose(); throw; }
   }
   public static string Child(string parent, string name, bool directory, bool create, bool readOnly) { return Save(Open(Get(parent), name, directory, create, readOnly)); }
   static ulong Pair(uint high, uint low) { return ((ulong)high << 32) | low; }
@@ -122,46 +146,54 @@ public static class PikpakLocalFiles {
   public static void Sync(string key) {
     Entry entry=Get(key);
     if (entry.Stream != null) entry.Stream.Flush(true);
-    else if (!FlushFileBuffers(entry.Handle)) throw Failure((uint)Marshal.GetLastWin32Error());
+    else if (!FlushFileBuffers(entry.Handle)) {
+      uint error=(uint)Marshal.GetLastWin32Error();
+      if (error!=1 && error!=50) throw Failure(error);
+    }
   }
   public static bool Publish(string source, string name, string destination, string target) {
     Name(target); Entry parent=Get(source), destinationEntry=Get(destination);
     if (!destinationEntry.Directory || parent.Volume!=destinationEntry.Volume) throw new Exception("unsafe-path");
-    Entry file=Open(parent,name,false,false,false);
+    byte[] text=Encoding.Unicode.GetBytes(target);
+    int rootOffset=IntPtr.Size==8 ? 8 : 4, lengthOffset=rootOffset+IntPtr.Size, nameOffset=lengthOffset+4;
+    IntPtr data=Marshal.AllocHGlobal(nameOffset+text.Length+2);
     try {
-      file.Stream.Flush(true);
-      byte[] text=Encoding.Unicode.GetBytes(target);
-      int rootOffset=IntPtr.Size==8 ? 8 : 4, lengthOffset=rootOffset+IntPtr.Size, nameOffset=lengthOffset+4;
-      IntPtr data=Marshal.AllocHGlobal(nameOffset+text.Length+2);
-      try {
-        for (int i=0;i<nameOffset+text.Length+2;i++) Marshal.WriteByte(data,i,0);
-        Marshal.WriteIntPtr(data,rootOffset,destinationEntry.Handle.DangerousGetHandle());
-        Marshal.WriteInt32(data,lengthOffset,text.Length); Marshal.Copy(text,0,IntPtr.Add(data,nameOffset),text.Length);
-        // kernel32 的 FileRenameInfo 会把文件名按当前目录展开成绝对路径，与 RootDirectory 冲突（错误 87）；直接走 NT 接口保持相对名。
-        IoStatus renameStatus; int renameResult=NtSetInformationFile(file.Handle,out renameStatus,data,(uint)(nameOffset+text.Length+2),10);
-        if (renameResult<0) {
-          uint error=RtlNtStatusToDosError(renameResult); if (error==80 || error==183) return false; throw Failure(error);
-        }
-        file.Stream.Flush(true);
-        return true;
-      } finally { Marshal.FreeHGlobal(data); }
-    } finally { file.Stream.Dispose(); }
+      for (int i=0;i<nameOffset+text.Length+2;i++) Marshal.WriteByte(data,i,0);
+      Marshal.WriteIntPtr(data,rootOffset,destinationEntry.Handle.DangerousGetHandle());
+      Marshal.WriteInt32(data,lengthOffset,text.Length); Marshal.Copy(text,0,IntPtr.Add(data,nameOffset),text.Length);
+      // kernel32 的 FileRenameInfo 会把文件名按当前目录展开成绝对路径，与 RootDirectory 冲突（错误 87）；直接走 NT 接口保持相对名。
+      // 只申请 DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES 并共享删除，避免与杀毒扫描或资源管理器短暂冲突；遇短暂占用在有界时间窗内重试。
+      DateTime deadline=DateTime.UtcNow.AddMilliseconds(3500);
+      int delay=50;
+      while (true) {
+        SafeFileHandle handle=OpenHandle(parent,name,false,false,0x00110080u,0x00200060u,deadline);
+        try {
+          IoStatus renameStatus; int renameResult=NtSetInformationFile(handle,out renameStatus,data,(uint)(nameOffset+text.Length+2),10);
+          if (renameResult>=0) return true;
+          uint error=RtlNtStatusToDosError(renameResult);
+          if (error==80 || error==183) return false;
+          if ((IsTransientLock(error) || error==5) && WaitBeforeRetry(deadline,ref delay)) continue;
+          throw Failure(error);
+        } finally { handle.Dispose(); }
+      }
+    } finally { Marshal.FreeHGlobal(data); }
   }
   // 按目录句柄打开文件、核对身份，再对同一个句柄设置删除标记（FileDispositionInformation），不经过路径。
   public static bool Remove(string directory, string name, string volume, string file) {
-    Entry entry=Open(Get(directory),name,false,false,false);
+    Entry parent=Get(directory);
+    SafeFileHandle handle=OpenHandle(parent,name,false,false,0x00110080u,0x00200060u,DateTime.UtcNow.AddMilliseconds(2500));
     try {
-      FileInfo info=NativeInfo(entry.Handle);
+      FileInfo info=NativeInfo(handle);
       string actual=Pair(info.IndexHigh,info.IndexLow).ToString()+":"+Pair((uint)info.Created.dwHighDateTime,(uint)info.Created.dwLowDateTime).ToString();
-      if (entry.Volume!=volume || actual!=file) return false;
+      if (parent.Volume!=volume || actual!=file) return false;
       IntPtr data=Marshal.AllocHGlobal(4);
       try {
         Marshal.WriteInt32(data,0,1);
-        IoStatus status; int result=NtSetInformationFile(entry.Handle,out status,data,1,13);
+        IoStatus status; int result=NtSetInformationFile(handle,out status,data,1,13);
         if (result<0) throw Failure(RtlNtStatusToDosError(result));
       } finally { Marshal.FreeHGlobal(data); }
       return true;
-    } finally { entry.Stream.Dispose(); }
+    } finally { handle.Dispose(); }
   }
   public static void Close(string key) {
     Entry entry; if (!entries.TryGetValue(key,out entry)) return;
@@ -197,7 +229,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     while ($errorValue.InnerException) { $errorValue=$errorValue.InnerException }
     $code=[string]$errorValue.Message
     if (($errorValue.HResult -band 65535) -in @(112,39)) { $code='ENOSPC' }
-    if ($code -notin @('EEXIST','ENOENT','ENOSPC','EACCES','unsafe-path')) { $code='native-failure' }
+    if ($code -notin @('EEXIST','ENOENT','ENOSPC','EACCES','EBUSY','unsafe-path')) { $code='native-failure' }
     [Console]::WriteLine((@{ok=$false;code=$code} | ConvertTo-Json -Compress))
   }
 }

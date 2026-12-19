@@ -464,3 +464,22 @@ test("单项暂停：暂停文件与分享、调度跳过暂停项、继续分�
   expect(f.store.fileViews("account-a", f.share.id).find(view => view.id === second.id)?.paused).toBe(false);
 });
 
+test("核对恢复、保存退回、同卷身份更新与 reconciling/publishing 临时重试", () => {
+  const f = fixture();
+  f.store.transition("account-a", f.file.id, "ready");
+  f.store.transition("account-a", f.file.id, "saving");
+  f.store.recoverSaving("account-a", f.file.id);
+  expect(f.store.file("account-a", f.file.id)).toMatchObject({ state: "ready", lastError: null });
+  f.store.fileError("account-a", f.file.id, "needs_reconciliation", true);
+  f.store.recoverAttention("account-a", f.file.id, "reconciling");
+  expect(f.store.file("account-a", f.file.id)).toMatchObject({ state: "reconciling", lastError: null });
+  f.store.transientFailure("account-a", f.file.id, "local_file_busy", 1000);
+  expect(f.store.file("account-a", f.file.id)).toMatchObject({ state: "reconciling", lastError: "local_file_busy", retries: 1n });
+  f.store.allocateDelivery("account-a", f.file.id, "/fixed-output/tmp.pikpak-part", "/fixed-output/final.bin");
+  f.store.bindTemporary("account-a", f.file.id, { volume: "vol-1", file: "idx-1" });
+  f.store.rebindDeliveryIdentity("account-a", f.file.id, { volume: "vol-1", file: "idx-2" });
+  expect(f.store.delivery("account-a", f.file.id)?.identity).toBe("idx-2");
+  expect(() => f.store.rebindDeliveryIdentity("account-a", f.file.id, { volume: "vol-2", file: "idx-3" })).toThrow();
+});
+
+

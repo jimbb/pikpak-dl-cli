@@ -388,11 +388,29 @@ export class Store {
     if (!/^[a-z_]{1,64}$/.test(reason)) throw new AppError("invalid_input");
     this.transaction(() => {
       const file = this.file(accountId, fileId);
-      if (!["ready", "downloading", "verifying", "awaiting_remote", "retry_wait"].includes(file.state)) throw new AppError("invalid_transition");
+      if (!["ready", "downloading", "verifying", "publishing", "awaiting_remote", "reconciling", "retry_wait"].includes(file.state)) throw new AppError("invalid_transition");
       const used = progressed ? 0n : file.retries;
-      const next = used >= 3n ? "failed" : "retry_wait";
+      const next = used >= 3n ? "failed" : file.state === "reconciling" || file.state === "publishing" ? "reconciling" : "retry_wait";
       this.run("UPDATE files SET state=?,retries=?,retry_at=?,last_error=? WHERE id=?", next, used < 3n ? used + 1n : 3n,
         next === "failed" ? null : BigInt(now + 1000 * 2 ** Number(used)), reason, fileId);
+    });
+  }
+  // 启动核对确认外部事实后，把先前标记为待核对的未取消文件迁回可执行状态并清空原错误。
+  recoverAttention(accountId: string, fileId: string, next: "ready" | "reconciling"): void {
+    this.transaction(() => {
+      const file = this.file(accountId, fileId);
+      if (file.state !== "needs_attention" || file.cancelled) return;
+      assertTransition(file.state, next);
+      this.run("UPDATE files SET state=?,last_error=NULL,retry_at=NULL WHERE id=?", next, fileId);
+    });
+  }
+  // 转存请求被服务端明确拒绝且确认未建立副本时，把 saving 退回 ready 供后续分类处理。
+  recoverSaving(accountId: string, fileId: string): void {
+    this.transaction(() => {
+      const file = this.file(accountId, fileId);
+      if (file.state !== "saving") return;
+      assertTransition(file.state, "ready");
+      this.run("UPDATE files SET state='ready',last_error=NULL,retry_at=NULL WHERE id=?", fileId);
     });
   }
   beginOperation(accountId: string, fileId: string, kind: "restore" | "delete" | "publish", payload: OperationPayload = {}): string {
@@ -626,6 +644,13 @@ export class Store {
     const delivery = this.delivery(accountId, fileId); if (!delivery) throw new AppError("invalid_transition");
     if (delivery.identity !== null && (delivery.identity !== identity.file || delivery.volume !== identity.volume)) throw new AppError("needs_reconciliation");
     this.run("UPDATE deliveries SET file_volume=?,file_identity=? WHERE file_id=?", identity.volume, identity.file, fileId);
+  }
+  // 同卷未完成交付更新文件索引：用于已校验句柄在写入或同卷改名后由文件系统（如 exFAT/FAT32）变更索引的情况。
+  rebindDeliveryIdentity(accountId: string, fileId: string, identity: FileIdentity): void {
+    const delivery = this.delivery(accountId, fileId);
+    if (!delivery || delivery.completedAt !== null || delivery.volume !== identity.volume) throw new AppError("needs_reconciliation");
+    if (this.run("UPDATE deliveries SET file_identity=? WHERE file_id=? AND account_id=? AND file_volume=? AND completed_at IS NULL",
+      identity.file, fileId, accountId, identity.volume).changes !== 1) throw new AppError("needs_reconciliation");
   }
   replaceMissingTemporary(accountId: string, fileId: string, identity: FileIdentity): void {
     const file = this.file(accountId, fileId); const delivery = this.delivery(accountId, fileId);

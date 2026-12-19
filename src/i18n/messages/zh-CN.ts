@@ -163,6 +163,7 @@ export const zhCN = {
     interrupted: { reason: "操作被中断", advice: "按 r 重试。" },
     invalid_metadata: { reason: "分享返回的文件信息不完整", advice: "稍后按 r 重试；分享可能已被修改。" },
     invalid_name: { reason: "分享中的文件名无法识别", advice: "该条目已跳过，可在 PikPak 中手动处理。" },
+    local_file_busy: { reason: "本地文件正被其他程序占用，稍后自动重试", advice: "等待杀毒软件或资源管理器释放文件后会自动继续；持续占用时请关闭占用程序并按 r 重试。" },
     local_operation_failed: { reason: "本地文件操作失败", advice: "检查下载目录的权限和磁盘状态后按 r 重试。" },
     needs_reconciliation: { reason: "云端或本地操作结果未知，需要核对", advice: "重启程序会自动核对；仍无法确认时按 r 重试或取消。" },
     network_failure: { reason: "网络连接中断", advice: "检查网络或代理后按 r 重试；断点已保存。" },
