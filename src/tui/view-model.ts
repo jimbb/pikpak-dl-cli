@@ -144,14 +144,89 @@ export function buildRows(input: { shares: ShareView[]; files: Record<string, Fi
   return rows;
 }
 
-// 选中行离开可见区时才滚动，偏移限制在有效范围内。
-export function scrollOffset(previous: number, selected: number, height: number, total: number): number {
+// 选中行离开可见区时才滚动，偏移限制在有效范围内；自动跟随时可在底部保留少量前瞻行。
+export function scrollOffset(previous: number, selected: number, height: number, total: number, lookahead = 0): number {
   if (height <= 0) return 0;
   const max = Math.max(0, total - height);
+  const margin = Math.max(0, Math.min(lookahead, Math.floor((height - 1) / 2)));
   let offset = Math.min(Math.max(previous, 0), max);
   if (selected < offset) offset = selected;
-  else if (selected >= offset + height) offset = selected - height + 1;
+  else if (selected >= offset + height - margin) offset = selected - (height - margin) + 1;
   return Math.min(Math.max(offset, 0), max);
+}
+
+const deliveringStates: ReadonlySet<FileState> = new Set(["downloading", "verifying", "publishing", "reconciling"]);
+const transferStates: ReadonlySet<FileState> = new Set(["saving", "awaiting_remote"]);
+
+// 自动跟随的目标行键（add-tui-auto-scroll 决策 1）：
+// 优先下载/校验/落盘/核对中的文件（优先已有实时进度），不被后台预先转存抢走焦点；
+// 无下载中文件时选队列最前方的转存中或已转存待下载文件；折叠分享不强行展开，退回该分享行；
+// fallback 为 true 时（用户手动按 f 开启）在无活动文件时退回首个未完成任务或扫描中的分享。
+export function followTargetKey(
+  rows: readonly ListRow[],
+  progress: Readonly<Record<string, unknown>>,
+  options: { userPaused: boolean; systemPause: Pause | null; stopping: boolean; fallback?: boolean },
+): string | null {
+  const paused = options.stopping || options.userPaused || options.systemPause !== null;
+  if (paused && !options.fallback) return null;
+  let deliveringWithProgress: string | null = null;
+  let delivering: string | null = null;
+  let transferOrSaved: string | null = null;
+  let collapsedDelivering: string | null = null;
+  let collapsedTransfer: string | null = null;
+  let firstOpen: string | null = null;
+  let firstIncomplete: string | null = null;
+  let firstIncompleteShare: string | null = null;
+  let firstScanning: string | null = null;
+  let sharePaused = false;
+  for (const row of rows) {
+    if (row.kind === "group") continue;
+    if (row.kind === "share") {
+      sharePaused = row.share.paused;
+      if (!row.expanded && !row.share.cancelled && !row.share.paused) {
+        if (!collapsedDelivering && row.counts.downloading > 0) collapsedDelivering = row.key;
+        if (!collapsedTransfer && (row.counts.transferring > 0 || row.counts.saved > 0)) collapsedTransfer = row.key;
+      }
+      if (options.fallback) {
+        if (!firstScanning && shareScanning(row.share)) firstScanning = row.key;
+        if (!firstIncompleteShare && !row.share.cancelled && row.counts.completed + row.counts.cancelled < row.counts.total) firstIncompleteShare = row.key;
+      }
+      continue;
+    }
+    const { file } = row;
+    if (file.state === "completed" || file.cancelled) continue;
+    if (options.fallback && !firstIncomplete) firstIncomplete = row.key;
+    if (file.paused || sharePaused) continue;
+    if (options.fallback && !firstOpen) firstOpen = row.key;
+    if (deliveringStates.has(file.state)) {
+      if (!delivering) delivering = row.key;
+      if (!deliveringWithProgress && file.id in progress) deliveringWithProgress = row.key;
+    } else if (!transferOrSaved && transferStates.has(file.state)) {
+      transferOrSaved = row.key;
+    }
+  }
+  const active = deliveringWithProgress ?? delivering ?? collapsedDelivering ?? transferOrSaved ?? collapsedTransfer;
+  if (active) return active;
+  if (!options.fallback) return null;
+  return firstOpen ?? firstIncomplete ?? firstIncompleteShare ?? firstScanning;
+}
+
+// 当前选中文件刚完成而尚无新的活动文件时，寻找下一个未完成、未取消且未暂停的文件行（先向后找，再回绕到列表前段）。
+export function nextIncompleteKey(rows: readonly ListRow[], fromIndex: number): string | null {
+  const pausedShares = new Set<string>();
+  for (const row of rows) if (row.kind === "share" && row.share.paused) pausedShares.add(row.share.id);
+  const candidate = (row: ListRow | undefined): string | null =>
+    row?.kind === "file" && row.file.state !== "completed" && !row.file.cancelled && !row.file.paused && !pausedShares.has(row.shareId)
+      ? row.key : null;
+  for (let i = Math.max(0, fromIndex + 1); i < rows.length; i++) {
+    const key = candidate(rows[i]);
+    if (key) return key;
+  }
+  for (let i = 0; i < Math.min(fromIndex, rows.length); i++) {
+    const key = candidate(rows[i]);
+    if (key) return key;
+  }
+  return null;
 }
 
 export type LogLine = { icon: string; tone: Tone; text: string };

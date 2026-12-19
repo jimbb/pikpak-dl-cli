@@ -90,3 +90,19 @@ test("英文详情页的标签列按最长标签加宽，取值对齐", async ()
   const lines = text.split("\n");
   expect(lines.find(line => /^\s+File\s{2}/.test(line))!.indexOf("episode01.mkv")).toBe(lines.find(line => line.includes("Cloud copy"))!.indexOf("Not saved yet"));
 });
+
+test("60 列最小宽度下三语分隔线都能完整显示自动跟随与日志提示", async () => {
+  const cases: Array<[typeof LOCALES[number], string, string, string]> = [
+    ["zh-CN", "f 跟随:开", "f 跟随:关", "l 展开日志"],
+    ["en", "f follow:on", "f follow:off", "l expand log"],
+    ["ja", "f 追従:オン", "f 追従:オフ", "l ログを展開"],
+  ];
+  for (const [target, onText, offText, logText] of cases) {
+    setLocale(target);
+    const { frame, press } = mount(new FakeController(), { columns: 60, rows: 20 }); await settle();
+    expect(frame()).toContain(onText); expect(frame()).toContain(logText);
+    await press("f");
+    expect(frame()).toContain(offText); expect(frame()).toContain(logText);
+    for (const unmount of mounted.splice(0)) unmount();
+  }
+});

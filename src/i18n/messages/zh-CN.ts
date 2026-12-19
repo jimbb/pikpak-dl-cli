@@ -297,7 +297,7 @@ export const zhCN = {
     details: "详情", passCode: "提取码", retry: "重试", retryAll: "重试/全部", cancel: "取消",
     // 单项与全部合写：有暂停时 P 是全部开始，写明“全部开始”。
     pauseAll: (selectedPaused: boolean, anyPaused: boolean) => `${selectedPaused ? "继续" : "暂停"}/${anyPaused ? "全部开始" : "全部"}`, releaseAll: "释放/全部", folder: "目录",
-    paste: "粘贴", settings: "设置", log: (expanded: boolean): string => expanded ? "收起日志" : "展开日志", quit: "退出", confirm: "确认", back: "返回", submit: "提交", releaseCopy: "释放云端副本", openFolder: "打开目录",
+    paste: "粘贴", settings: "设置", follow: (on: boolean): string => on ? "跟随:开" : "跟随:关", log: (expanded: boolean): string => expanded ? "收起日志" : "展开日志", quit: "退出", confirm: "确认", back: "返回", submit: "提交", releaseCopy: "释放云端副本", openFolder: "打开目录",
     save: "保存", discard: "放弃", select: "选择", adjust: "调整", view: "查看", edit: "修改", toggle: "切换", reauthorize: "重新授权", logout: "登出", confirmLogout: "确认登出",
   },
 

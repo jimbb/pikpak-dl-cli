@@ -141,6 +141,7 @@ The icon in front of a name shows where the file is now:
 | `x` / `X` | Release the cloud copies of the selected item, or delete a task with no cloud copy (including unsaved unfinished tasks); release the cloud copies of all completed and cancelled tasks (both ask for confirmation) |
 | `o` | Open the download folder |
 | `a` | Paste share text |
+| `f` | Toggle auto-scroll following the active task (on by default; pauses when scrolling manually and jumps back when re-enabled) |
 | `l` | Expand or collapse the event area |
 | `s` | Settings |
 | `q` / `Ctrl+C` | Quit (asks for confirmation). Downloads stop at a safe point and save their progress; press `Ctrl+C` again to quit immediately |

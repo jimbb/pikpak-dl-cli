@@ -590,3 +590,94 @@ test("账号页标出缺少的必须权限；授权范围未知或资料未读�
   controller.update({ account: null, quota: null }); await settle();
   expect(frame()).toContain("正在读取…"); expect(frame()).toContain("暂不可用");
 });
+
+test("自动跟随：文件完成后自动滚动到下一活动项，手动滚动暂停跟随，按 f 重新开启并立即跳转", async () => {
+  const mb = 1048576n;
+  const makeFiles = (doneUntil: number, active: number | null) =>
+    Array.from({ length: 20 }, (_, index) => {
+      const n = index + 1, id = `f_${n}`, name = `ep${String(n).padStart(2, "0")}.mkv`;
+      const state = n <= doneUntil ? "completed" as const : n === active ? "downloading" as const : "ready" as const;
+      return { id, shareId: "s_1", relativePath: JSON.stringify([{ id, name }]), size: 100n * mb, state, retries: 0n, cancelled: false,
+        lastError: null, checkpoint: n === active ? 50n * mb : 0n, copyState: n === active ? "retained" as const : null, paused: false };
+    });
+  const base = mockSnapshot();
+  const controller = new FakeController({
+    ...base,
+    shares: [share("s_1", "长列表合集")],
+    files: { s_1: makeFiles(2, 3) },
+    progress: { f_3: { bytes: 50n * mb, size: 100n * mb, rate: 2 * 1048576, eta: 25 } },
+  });
+  // 20 行高时列表区约 12 行，第 15-20 项初始在可视区之外。
+  const { frame, press } = mount(controller, { columns: 100, rows: 20 }); await settle();
+  const selectedLine = () => frame().split("\n").find(line => line.includes(">")) ?? "";
+  expect(frame()).toContain("f 跟随:开");
+  expect(frame()).not.toContain("ep15.mkv");
+
+  // 推进到第 15 项下载中：自动选中 ep15 并向下滚动，同时保留底部前瞻行 ep16、ep17 可见。
+  controller.update({
+    files: { s_1: makeFiles(14, 15) },
+    progress: { f_15: { bytes: 50n * mb, size: 100n * mb, rate: 2 * 1048576, eta: 25 } },
+  });
+  await settle();
+  expect(selectedLine()).toContain("ep15.mkv");
+  expect(frame()).toContain("ep16.mkv"); expect(frame()).toContain("ep17.mkv");
+  expect(frame()).not.toContain("ep01.mkv");
+
+  // ep15 刚完成而 ep16 仍在排队（尚无新活动项）：立即推进到 ep16。
+  controller.update({ files: { s_1: makeFiles(15, null) }, progress: {} });
+  await settle();
+  expect(selectedLine()).toContain("ep16.mkv");
+
+  // 用户按方向键手动浏览：自动暂停跟随，后续任务推进不再拉走焦点。
+  await press(keys.up);
+  expect(frame()).toContain("f 跟随:关");
+  expect(selectedLine()).toContain("ep15.mkv");
+  controller.update({
+    files: { s_1: makeFiles(17, 18) },
+    progress: { f_18: { bytes: 50n * mb, size: 100n * mb, rate: 2 * 1048576, eta: 25 } },
+  });
+  await settle();
+  expect(selectedLine()).toContain("ep15.mkv");
+
+  // 按 f 重新开启跟随：立即跳至当前活动项 ep18 并滚动使其与后续项可见；再按 f 关闭但保持位置。
+  await press("f");
+  expect(frame()).toContain("f 跟随:开");
+  expect(selectedLine()).toContain("ep18.mkv");
+  expect(frame()).toContain("ep19.mkv");
+  await press("f");
+  expect(frame()).toContain("f 跟随:关");
+  expect(selectedLine()).toContain("ep18.mkv");
+});
+
+test("自动跟随：启动恢复首次上报进度时自动跳到活动项，后台预先转存不抢走下载焦点", async () => {
+  const mb = 1048576n;
+  const makeFiles = (overrides: Record<number, "reconciling" | "downloading" | "saving">) =>
+    Array.from({ length: 20 }, (_, index) => {
+      const n = index + 1, id = `f_${n}`, name = `ep${String(n).padStart(2, "0")}.mkv`;
+      const state = overrides[n] ?? (n < 15 ? "completed" as const : "ready" as const);
+      return { id, shareId: "s_1", relativePath: JSON.stringify([{ id, name }]), size: 100n * mb, state, retries: 0n, cancelled: false,
+        lastError: null, checkpoint: n === 15 ? 40n * mb : 0n, copyState: null, paused: false };
+    });
+  const base = mockSnapshot();
+  const controller = new FakeController({
+    ...base,
+    shares: [share("s_1", "恢复列表")],
+    files: { s_1: makeFiles({ 15: "reconciling" }) },
+    progress: {},
+  });
+  const { frame } = mount(controller, { columns: 100, rows: 20 }); await settle();
+  const selectedLine = () => frame().split("\n").find(line => line.includes(">")) ?? "";
+  // 初始静态挂载保持第一项，重启核对首次发出进度时立即跳到 ep15。
+  expect(selectedLine()).toContain("ep01.mkv");
+  controller.update({ progress: { f_15: { bytes: 40n * mb, size: 100n * mb, rate: 50 * 1048576, eta: 1 } } });
+  await settle();
+  expect(selectedLine()).toContain("ep15.mkv");
+
+  // ep15 进入下载，同时后台预先转存 ep19：焦点稳停在 ep15，不跳向 ep19。
+  controller.update({
+    files: { s_1: makeFiles({ 15: "downloading", 19: "saving" }) },
+    progress: { f_15: { bytes: 50n * mb, size: 100n * mb, rate: 3 * 1048576, eta: 16 } },
+  });
+  await settle();
+  expect(selectedLine()).toContain("ep15.mkv");
+});

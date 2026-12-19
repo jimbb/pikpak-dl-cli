@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileStates, type FileState } from "../src/state/model";
 import type { FileView, ShareView } from "../src/state/store";
-import { buildRows, describeEvent, explain, fileLocation, fileLook, knownReasons, pauseExplanation, scrollOffset, locationMark, selectable, shareCounts, shareLocation, shareScanning, type ListRow } from "../src/tui/view-model";
+import { buildRows, describeEvent, explain, fileLocation, fileLook, followTargetKey, knownReasons, nextIncompleteKey, pauseExplanation, scrollOffset, locationMark, selectable, shareCounts, shareLocation, shareScanning, type ListRow } from "../src/tui/view-model";
 
 const summary = (status: string, total: number, completed: number) => ({ status, total, completed, cancelled: 0, failed: 0, waiting: 0, active: total - completed, reason: null });
 const share = (id: string, status: string, total: number, completed: number): ShareView =>
@@ -69,13 +69,62 @@ test("分组行：未完成展开、已完成折叠，用户折叠优先，计�
     .toMatchObject({ failed: 1, waiting: 1, cancelled: 1, transferring: 1 });
 });
 
-test("滚动只在选中行离开可见区时移动，并随窗口高度和总数收敛", () => {
+test("滚动只在选中行离开可见区时移动，并随窗口高度和总数收敛；自动跟随支持底部前瞻行", () => {
   expect(scrollOffset(0, 3, 5, 20)).toBe(0);
   expect(scrollOffset(0, 5, 5, 20)).toBe(1);
   expect(scrollOffset(10, 4, 5, 20)).toBe(4);
   expect(scrollOffset(15, 19, 10, 20)).toBe(10);
   expect(scrollOffset(8, 2, 10, 5)).toBe(0);
   expect(scrollOffset(3, 0, 0, 5)).toBe(0);
+  // 底部保留 2 行前瞻，并收敛在可见高度一半以内。
+  expect(scrollOffset(0, 8, 10, 20, 2)).toBe(1);
+  expect(scrollOffset(0, 19, 10, 20, 2)).toBe(10);
+  expect(scrollOffset(0, 5, 5, 20, 10)).toBe(3);
+  expect(scrollOffset(0, 2, 1, 5, 2)).toBe(2);
+});
+
+test("followTargetKey 与 nextIncompleteKey：下载与核对优先于后台预转存，暂停时不主动移动，手动开启支持兜底", () => {
+  const shares = [share("s_1", "partial", 5, 1), share("s_2", "scanning", 0, 0)];
+  shares[1] = { ...shares[1]!, scanStatus: "active" };
+  const files = {
+    s_1: [
+      file("f_1", "completed"),
+      file("f_2", "downloading"),
+      file("f_3", "awaiting_remote", { copyState: "retained" }),
+      file("f_4", "saving"),
+      file("f_5", "ready"),
+    ],
+    s_2: [],
+  };
+  const rows = buildRows({ shares, files, expanded: {}, userPaused: false });
+  const running = { userPaused: false, systemPause: null, stopping: false };
+  // 下载中文件优先于后台预先转存；有实时进度时优先。
+  expect(followTargetKey(rows, {}, running)).toBe("f:f_2");
+  expect(followTargetKey(rows, { f_2: { bytes: 10n } }, running)).toBe("f:f_2");
+  // f_2 完成后，队列前方的已转存待下载文件 f_3 优先于靠后的预转存 f_4，避免焦点闪跳。
+  const afterDone = buildRows({ shares, files: { ...files, s_1: files.s_1.map(item => item.id === "f_2" ? { ...item, state: "completed" as const } : item) }, expanded: {}, userPaused: false });
+  expect(followTargetKey(afterDone, {}, running)).toBe("f:f_3");
+  // 暂停或停止时不主动移动；用户手动按 f（fallback: true）时仍跳到目标。
+  expect(followTargetKey(rows, { f_2: { bytes: 10n } }, { userPaused: true, systemPause: null, stopping: false })).toBeNull();
+  expect(followTargetKey(rows, { f_2: { bytes: 10n } }, { userPaused: true, systemPause: null, stopping: false, fallback: true })).toBe("f:f_2");
+  expect(followTargetKey(rows, {}, { userPaused: false, systemPause: { reason: "local_space", fileId: null }, stopping: false })).toBeNull();
+  // 折叠中的分享有下载中文件时退回分享行而不强行展开。
+  const collapsed = buildRows({ shares, files, expanded: { s_1: false }, userPaused: false });
+  expect(followTargetKey(collapsed, {}, running)).toBe("s:s_1");
+  // 无活动文件时自动返回 null，fallback 依次退回未完成文件与扫描中分享。
+  const idleRows = buildRows({ shares, files: { s_1: [file("f_1", "completed"), file("f_5", "ready")], s_2: [] }, expanded: {}, userPaused: false });
+  expect(followTargetKey(idleRows, {}, running)).toBeNull();
+  expect(followTargetKey(idleRows, {}, { ...running, fallback: true })).toBe("f:f_5");
+  const scanOnly = buildRows({ shares: [shares[1]!], files: { s_2: [] }, expanded: {}, userPaused: false });
+  expect(followTargetKey(scanOnly, {}, { ...running, fallback: true })).toBe("s:s_2");
+  // nextIncompleteKey 跳过已完成、已取消与已暂停项并支持回绕。
+  const mixRows = buildRows({
+    shares: [share("s_1", "partial", 4, 2)],
+    files: { s_1: [file("a", "ready"), file("b", "completed"), file("c", "ready", { paused: true }), file("d", "ready", { cancelled: true })] },
+    expanded: {}, userPaused: false,
+  });
+  expect(nextIncompleteKey(mixRows, 3)).toBe("f:a");
+  expect(nextIncompleteKey(buildRows({ shares: [share("s_1", "completed", 1, 1)], files: { s_1: [file("b", "completed")] }, expanded: { s_1: true }, userPaused: false }), 2)).toBeNull();
 });
 
 test("事件区描述使用名称而非内部 ID，进度事件不进入事件区", () => {

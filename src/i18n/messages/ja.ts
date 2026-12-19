@@ -294,7 +294,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
   keys: {
     details: "詳細", passCode: "パスコード", retry: "再試行", retryAll: "再試行/全て", cancel: "取消",
     pauseAll: (selectedPaused, anyPaused) => selectedPaused ? "再開/全て" : anyPaused ? "停止/全て" : "停止/全て", releaseAll: "解放/全て", folder: "開く",
-    paste: "貼付", settings: "設定", log: expanded => expanded ? "ログを折りたたむ" : "ログを展開", quit: "終了", confirm: "確定", back: "戻る", submit: "送信", releaseCopy: "クラウドのコピーを解放", openFolder: "フォルダを開く",
+    paste: "貼付", settings: "設定", follow: on => on ? "追従:オン" : "追従:オフ", log: expanded => expanded ? "ログを折りたたむ" : "ログを展開", quit: "終了", confirm: "確定", back: "戻る", submit: "送信", releaseCopy: "クラウドのコピーを解放", openFolder: "フォルダを開く",
     save: "保存", discard: "破棄", select: "選択", adjust: "調整", view: "表示", edit: "変更", toggle: "切替", reauthorize: "再認可", logout: "ログアウト", confirmLogout: "ログアウトする",
   },
 

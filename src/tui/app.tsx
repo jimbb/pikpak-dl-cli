@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { Text, useInput, usePaste, useWindowSize } from "ink";
 import type { TuiController } from "./controller";
 import { createTheme, type Theme } from "./theme";
-import { buildRows, explain, needsPassCode, scrollOffset, selectable, type Row } from "./view-model";
+import { buildRows, explain, followTargetKey, needsPassCode, nextIncompleteKey, scrollOffset, selectable, type Row } from "./view-model";
 import { MainPanel, MIN_COLUMNS, MIN_ROWS, panelLayout, type Size } from "./main-panel";
 import { AccountPage, CONFIRM_LINES, ConfirmDialog, DetailPage, PASS_CODE_LINES, PASTE_BOX_LINES, PassCodeBox, PasteBox, SETTINGS_ITEMS, SettingsPage } from "./pages";
 import { MAX_CONNECTIONS } from "../download/connections";
@@ -39,8 +39,9 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   const [draft, setDraft] = useState("");
   const [pasteMessage, setPasteMessage] = useState<string | null>(null);
   const [setting, setSetting] = useState({ selected: 0, editing: false, error: null as string | null });
-  // 事件区展开状态只在本次界面中保存。
+  // 事件区展开与自动跟随状态只在本次界面中保存；自动跟随默认开启，手动滚动时暂停。
   const [logExpanded, setLogExpanded] = useState(false);
+  const [autoScroll, setAutoScroll] = useState(true);
 
   const rows = useMemo(
     () => buildRows({ shares: snapshot.shares, files: snapshot.files, expanded, userPaused: snapshot.userPaused, missing: snapshot.localMissing, releasing: snapshot.releasing }),
@@ -72,13 +73,43 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     : item.file.paused || !!shareById.get(item.shareId)?.paused;
   const overlayLines = screen.kind === "confirm" || screen.kind === "quit" ? CONFIRM_LINES : screen.kind === "paste" ? PASTE_BOX_LINES : screen.kind === "passCode" ? PASS_CODE_LINES : 0;
   const { listHeight } = panelLayout(size, snapshot, overlayLines, logExpanded);
+  const activeTarget = useMemo(
+    () => followTargetKey(rows, snapshot.progress, { userPaused: snapshot.userPaused, systemPause: snapshot.systemPause, stopping: snapshot.stopping }),
+    [rows, snapshot.progress, snapshot.userPaused, snapshot.systemPause, snapshot.stopping],
+  );
+  const activeProgressing = activeTarget?.startsWith("f:") ? activeTarget.slice(2) in snapshot.progress : false;
+  const prevFollowRef = useRef({ key: activeTarget, progressing: activeProgressing });
+  const prevSelectedRef = useRef<{ key: string; completed: boolean } | null>(
+    row?.kind === "file" ? { key: row.key, completed: row.file.state === "completed" } : null,
+  );
+  useEffect(() => {
+    const selectedState = row?.kind === "file" ? { key: row.key, completed: row.file.state === "completed" } : null;
+    const prevSelected = prevSelectedRef.current;
+    prevSelectedRef.current = selectedState;
+    if (screen.kind !== "main" || !autoScroll) return;
+    const prev = prevFollowRef.current;
+    prevFollowRef.current = { key: activeTarget, progressing: activeProgressing };
+    if (activeTarget !== null && (activeTarget !== prev.key || (activeProgressing && !prev.progressing))) {
+      setSelectedKey(activeTarget);
+      return;
+    }
+    const justCompleted = selectedState !== null && selectedState.completed && prevSelected !== null
+      && prevSelected.key === selectedState.key && !prevSelected.completed;
+    if (justCompleted && !snapshot.stopping && !snapshot.userPaused && !snapshot.systemPause) {
+      const next = activeTarget ?? nextIncompleteKey(rows, selected);
+      if (next) setSelectedKey(next);
+    }
+  }, [autoScroll, screen.kind, activeTarget, activeProgressing, row, rows, selected, snapshot.stopping, snapshot.userPaused, snapshot.systemPause]);
   // 选中某组的第一个分享并滚到顶部时，把该组的目录行一起显示出来；用 ref 记录偏移避免滚动触发二次渲染。
-  const scrolled = scrollOffset(offsetRef.current, selected, listHeight, rows.length);
+  // 自动跟随接管后在底部留出少量前瞻行，便于看到并发下载与下一项；手动滚动不留边距。
+  const lookahead = autoScroll && screen.kind === "main" && selectedKey !== null ? Math.max(2, snapshot.activeFiles.effective) : 0;
+  const scrolled = scrollOffset(offsetRef.current, selected, listHeight, rows.length, lookahead);
   const effectiveOffset = scrolled === selected && selected > 0 && listHeight > 1 && rows[selected - 1]?.kind === "group" ? scrolled - 1 : scrolled;
   offsetRef.current = effectiveOffset;
 
-  // 跳过分组行：先按移动方向找，到头后反向找。
+  // 跳过分组行：先按移动方向找，到头后反向找；手动导航时自动暂停跟随。
   const select = (index: number, step: 1 | -1) => {
+    if (autoScroll) setAutoScroll(false);
     const start = Math.min(Math.max(index, 0), rows.length - 1);
     for (const direction of [step, -step]) {
       for (let at = start; at >= 0 && at < rows.length; at += direction) { const target = rows[at]; if (selectable(target)) { setSelectedKey(target.key); return; } }
@@ -140,6 +171,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     else if (key.pageUp) select(selected - listHeight, -1);
     else if (key.pageDown) select(selected + listHeight, 1);
     else if (key.leftArrow && row) {
+      if (autoScroll) setAutoScroll(false);
       const shareId = row.kind === "share" ? row.share.id : row.shareId;
       setExpanded(value => ({ ...value, [shareId]: false })); setSelectedKey(`s:${shareId}`);
     } else if (key.rightArrow && row?.kind === "share") setExpanded(value => ({ ...value, [row.share.id]: true }));
@@ -162,6 +194,15 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     } else if (input === "P") void run(anyPaused ? { kind: "startAll" } : { kind: "pauseQueue" });
     else if (input === "o") void open(row);
     else if (input === "a") { setDraft(""); setPasteMessage(null); setScreen({ kind: "paste" }); }
+    else if (input === "f") {
+      if (autoScroll) setAutoScroll(false);
+      else {
+        setAutoScroll(true);
+        const target = followTargetKey(rows, snapshot.progress, { userPaused: snapshot.userPaused, systemPause: snapshot.systemPause, stopping: snapshot.stopping, fallback: true });
+        if (target) setSelectedKey(target);
+        prevFollowRef.current = { key: activeTarget, progressing: activeProgressing };
+      }
+    }
     else if (input === "l") setLogExpanded(value => !value);
     else if (input === "s") { setSetting({ selected: 0, editing: false, error: null }); setScreen({ kind: "settings" }); }
     else if (input === "q") setScreen({ kind: "quit" });
@@ -300,5 +341,5 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     : screen.kind === "paste" ? <PasteBox draft={draft} preview={controller.preview(draft)} outputRoot={snapshot.outputRoot} message={pasteMessage} theme={theme} width={size.columns - 4} />
     : undefined;
   return <MainPanel snapshot={snapshot} rows={rows} selected={selected} offset={effectiveOffset} size={size} theme={theme} overlay={overlay} overlayLines={overlayLines} logExpanded={logExpanded}
-    logHint={screen.kind === "main"} keys={keys} />;
+    autoScroll={autoScroll} logHint={screen.kind === "main"} keys={keys} />;
 }

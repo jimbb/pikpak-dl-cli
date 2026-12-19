@@ -292,7 +292,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
   keys: {
     details: "info", passCode: "code", retry: "retry", retryAll: "retry/all", cancel: "cancel",
     pauseAll: (selectedPaused, anyPaused) => selectedPaused ? "resume/all" : anyPaused ? "pause/all" : "pause/all", releaseAll: "release/all", folder: "dir",
-    paste: "paste", settings: "set", log: expanded => expanded ? "collapse log" : "expand log", quit: "quit", confirm: "confirm", back: "back", submit: "submit", releaseCopy: "release cloud copy", openFolder: "open folder",
+    paste: "paste", settings: "set", follow: on => on ? "follow:on" : "follow:off", log: expanded => expanded ? "collapse log" : "expand log", quit: "quit", confirm: "confirm", back: "back", submit: "submit", releaseCopy: "release cloud copy", openFolder: "open folder",
     save: "save", discard: "discard", select: "select", adjust: "adjust", view: "view", edit: "edit", toggle: "toggle", reauthorize: "authorize again", logout: "sign out", confirmLogout: "sign out",
   },
 
