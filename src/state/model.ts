@@ -25,7 +25,7 @@ const edges: Record<FileState, readonly FileState[]> = {
 };
 
 export function assertTransition(from: FileState, to: FileState): void {
-  if (!edges[from].includes(to)) throw new AppError("invalid_transition");
+  if (!edges[from].includes(to)) throw new AppError("invalid_transition", `transition.${from}_to_${to}`);
 }
 
 export function aggregate(files: ReadonlyArray<{ state: FileState; cancelled: boolean }>, scan: "pending" | "active" | "complete" | "failed", cancelled = false) {

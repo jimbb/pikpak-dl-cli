@@ -17,7 +17,7 @@ const serverTimes = new WeakMap<object, number>();
 export const serverTime = (data: Record<string, unknown>): number | null => serverTimes.get(data) ?? null;
 
 export class ProviderError extends Error {
-  constructor(readonly stage: string, readonly reason: string, readonly status?: number, readonly retryAfterMs?: number) {
+  constructor(readonly stage: string, readonly reason: string, readonly status?: number, readonly retryAfterMs?: number, readonly errorCode?: number) {
     super(`${stage}: ${reason}`);
     this.name = "ProviderError";
   }
@@ -71,8 +71,9 @@ export async function requestJson(
   if (!response.ok || data.error || (typeof data.error_code === "number" && data.error_code !== 0)) {
     const reason = typeof data.error === "string" && permittedErrors.has(data.error)
       ? data.error : "provider-error";
+    const errorCode = typeof data.error_code === "number" && Number.isSafeInteger(data.error_code) && data.error_code >= 0 ? data.error_code : undefined;
     // 不输出服务端 description、响应全文或请求参数，它们可能包含秘密。
-    throw new ProviderError(stage, reason, response.status, retryAfter(response.headers.get("retry-after")));
+    throw new ProviderError(stage, reason, response.status, retryAfter(response.headers.get("retry-after")), errorCode);
   }
   const remoteDate = response.headers.get("date");
   if (remoteDate && Number.isFinite(Date.parse(remoteDate))) serverTimes.set(data, Date.parse(remoteDate));

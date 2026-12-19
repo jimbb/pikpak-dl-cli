@@ -80,7 +80,9 @@ export class Restore {
           });
         });
         const taskId = saved.restore_task_id;
-        if (saved.restore_status !== "RESTORE_START" || !validId(taskId) || this.store.taskAlreadyRecorded(account, taskId, operation.id)) throw new AppError("needs_reconciliation");
+        if (saved.restore_status !== "RESTORE_START") throw new AppError("needs_reconciliation", "restore.unexpected_status");
+        if (!validId(taskId)) throw new AppError("needs_reconciliation", "restore.invalid_task_id");
+        if (this.store.taskAlreadyRecorded(account, taskId, operation.id)) throw new AppError("needs_reconciliation", "restore.duplicate_task_id");
         operation = this.store.updateOperation(account, operation.id, { status: "submitted", taskId });
         this.store.transition(account, file.id, "awaiting_remote");
       } catch (error) {
@@ -99,12 +101,12 @@ export class Restore {
           if (this.store.file(account, file.id).state === "saving") this.store.recoverSaving(account, file.id);
         } else if (!operation.taskId) {
           this.store.updateOperation(account, operation.id, { status: "attention" });
-          throw new AppError("needs_reconciliation");
+          throw new AppError("needs_reconciliation", "restore.no_task_after_send");
         }
         throw error;
       }
     }
-    if (!operation.taskId) throw new AppError("needs_reconciliation");
+    if (!operation.taskId) throw new AppError("needs_reconciliation", "restore.missing_task_id");
     let reconcileOnce = true;
     while (reconcileOnce || ((operation.payload.polls ?? 0) < 150 && Date.now() <= (operation.payload.deadline ?? 0))) {
       reconcileOnce = false;
@@ -122,7 +124,9 @@ export class Restore {
           this.store.waitForSpace(account, file.id);
           throw new RestoreSpaceError();
         }
-        throw new AppError("needs_reconciliation");
+        const safeDetail = typeof detail === "string" && detail.length <= 44 && /^[a-z]+_[a-z0-9_]+$/.test(detail)
+          ? `restore.task_error.${detail}` : "restore.task_error";
+        throw new AppError("needs_reconciliation", safeDetail);
       }
       if (task.phase === "PHASE_TYPE_COMPLETE" && destination && destination !== file.sourceId) {
         let metadata: Record<string, unknown>;
@@ -136,7 +140,7 @@ export class Restore {
         }
         if (metadata.phase === "PHASE_TYPE_COMPLETE") {
           const actual = remoteFile(metadata);
-          if (actual.size !== file.size || actual.gcid !== file.gcid) throw new AppError("needs_reconciliation");
+          if (actual.size !== file.size || actual.gcid !== file.gcid) throw new AppError("needs_reconciliation", "restore.metadata_mismatch");
           const evidence = operation.payload.notBefore ? creationEvidence({ taskId: operation.taskId!, sourceId: file.sourceId,
             shareId: share.remoteId, size: file.size, gcid: file.gcid, notBefore: operation.payload.notBefore }, task, actual.raw) : null;
           const copyId = this.store.transaction(() => {
@@ -152,6 +156,6 @@ export class Restore {
       await this.wait(Math.min(30000, 1000 * 2 ** Math.min(operation.payload.polls ?? 0, 5)), signal);
     }
     this.store.updateOperation(account, operation.id, { status: "attention" });
-    throw new AppError("needs_reconciliation");
+    throw new AppError("needs_reconciliation", "restore.poll_timeout");
   }
 }

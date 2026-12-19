@@ -17,6 +17,7 @@ import { interruptible } from "./runtime/lifecycle";
 import { configuredConnections, saveConnections } from "./download/connections";
 import { saveExistingFiles } from "./download/existing-files";
 import { configuredActiveFiles, saveActiveFiles } from "./runtime/active-files";
+import { logFilePath, readRecentLogs } from "./runtime/logger";
 import { storedTier, tierCap } from "./pikpak/tier";
 import { t } from "./i18n";
 import { initLanguage, languageName, saveLanguage } from "./i18n/language";
@@ -78,6 +79,23 @@ export async function runCli(args: string[]): Promise<void> {
           tasks: shares.map(share => ({ id: share.id, ...store.summary(account, share.id) })) }, null, 2));
       }
     } finally { store.close(); }
+    return;
+  }
+  if (command === "logs") {
+    let pathOnly = false, lines = 100;
+    if (args.length === 2 && args[1] === "--path") pathOnly = true;
+    else if (args.length === 3 && args[1] === "--lines") {
+      if (!/^\d+$/.test(args[2]!)) throw new AppError("invalid_input");
+      const parsed = Number(args[2]);
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1000) throw new AppError("invalid_input");
+      lines = parsed;
+    } else if (args.length !== 1) throw new AppError("invalid_input");
+    const path = logFilePath();
+    if (pathOnly) { console.log(path); return; }
+    const result = await readRecentLogs(path, lines);
+    if (!result.exists || !result.lines.length) { console.log(t().cli.noLogs(path)); return; }
+    console.log(t().cli.logPath(path));
+    for (const line of result.lines) console.log(line);
     return;
   }
   if (["config", "retry", "cancel", "login", "logout", "watch", "permissions"].includes(command!)) {

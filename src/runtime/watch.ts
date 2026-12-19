@@ -18,6 +18,13 @@ import { AccountTier } from "../pikpak/tier";
 import { t } from "../i18n";
 import { describeEvent, explain, type NameLookup } from "../tui/view-model";
 import type { PauseReason } from "../state/model";
+import { about } from "../about";
+import { describeErrorForLog, FileLogger, logFilePath, type RuntimeLogger } from "./logger";
+
+const SESSION_LOG_EVENTS = new Set([
+  "started", "stopped", "received", "received_cancelled", "intake_issues", "intake_failed",
+  "clipboard_unavailable", "clipboard_recovered", "command",
+]);
 
 // 纯文本进度：同一文件只在跨过 10% 整数倍、或距上次输出满 30 秒且百分比变化时追加一行；开始下载已有单独提示。
 export function progressPrinter(now: () => number = Date.now): (event: RuntimeEvent) => string | null {
@@ -65,11 +72,14 @@ export async function watch(store: Store, output: string | null, signal: AbortSi
 
 // watch 与全屏界面共用的启动准备：核对输出目录与登录会话，组装执行器和前台会话。
 export async function prepareRuntime(store: Store, accountId: string, root: string, filesystem: LocalFileSystem,
-  report: (event: RuntimeEvent) => void): Promise<{ session: RuntimeSession; drive: Drive; tier: AccountTier; manager: SessionManager }> {
+  report: (event: RuntimeEvent) => void, logger: RuntimeLogger = new FileLogger(logFilePath())): Promise<{ session: RuntimeSession; drive: Drive; tier: AccountTier; manager: SessionManager }> {
   try {
     const validation = await filesystem.root(root);
     try { await validation.identity(); await validation.freeBytes(); } finally { await validation.close(); }
-  } catch { throw new AppError("output_unavailable"); }
+  } catch (error) {
+    logger.log("ERROR", "runtime.output_check_failed", describeErrorForLog(error));
+    throw new AppError("output_unavailable");
+  }
   const secrets = systemSecrets();
   if (!await secrets.get("session.current")) throw new AppError("login_required");
   const manager = new SessionManager(secrets, undefined, account => { store.ensureAccount(account); store.pause(account, "authentication"); });
@@ -78,16 +88,26 @@ export async function prepareRuntime(store: Store, accountId: string, root: stri
       const identity = await manager.existingLogin();
       if (identity !== accountId) throw new AppError("account_mismatch");
       store.clearAuthenticationPause(accountId);
-    } catch { store.pause(accountId, "authentication"); }
+    } catch (error) {
+      logger.log("WARN", "runtime.login_check_failed", describeErrorForLog(error));
+      store.pause(accountId, "authentication");
+    }
   }
   store.setConfig("output_root", root);
   if (store.paused(accountId)?.reason === "database") store.resume(accountId,
     { authenticated: true, permitted: true, writable: true, hasSpace: true, targetAvailable: true, trafficAvailable: true });
+  logger.log("INFO", "runtime.start", { version: about.version, platform: process.platform, arch: process.arch, account: accountId });
   const client = new PikpakClient(manager, store);
   const drive = new Drive(client, accountId);
   const tier = new AccountTier(client, accountId, store);
-  const engine = new Engine(store, secrets, drive, filesystem, report, undefined, undefined, { tier });
-  return { session: new RuntimeSession(store, accountId, engine, new IntakeReceiver(store, secrets, accountId, root), systemClipboard()), drive, tier, manager };
+  const engine = new Engine(store, secrets, drive, filesystem, report, undefined, undefined, { tier, logger });
+  const session = new RuntimeSession(store, accountId, engine, new IntakeReceiver(store, secrets, accountId, root), systemClipboard(), logger);
+  session.subscribe(event => {
+    if (!SESSION_LOG_EVENTS.has(event.type)) return;
+    const level = ["intake_issues", "intake_failed", "clipboard_unavailable"].includes(event.type) ? "WARN" : "INFO";
+    logger.log(level, `session.${event.type}`, { id: event.id, reason: event.reason, count: event.count, size: event.size, mode: event.mode });
+  });
+  return { session, drive, tier, manager };
 }
 
 // 会话自身的事件转成纯文本提示；执行器事件由创建执行器时传入的 printEvent 输出。

@@ -35,7 +35,7 @@ export class FileWorkspace {
     } catch (error) { const registered = workspace.opened.has("@root"); await workspace.close(); if (!registered) await root.close(); throw error; }
   }
   private maxName(parent: string): number {
-    const prefix = this.paths.get(parent); if (!prefix) throw new AppError("state_unavailable");
+    const prefix = this.paths.get(parent); if (!prefix) throw new AppError("state_unavailable", "workspace.missing_parent_path");
     const remaining = process.platform === "win32" ? 32760 - prefix.length - 1 : 1023 - Buffer.byteLength(prefix, "utf8") - 1;
     return Math.min(240, remaining);
   }
@@ -60,8 +60,8 @@ export class FileWorkspace {
   }
   async directory(node: string, visiting = new Set<string>()): Promise<LocalDirectory> {
     const cached = this.opened.get(node); if (cached) return cached;
-    if (visiting.has(node)) throw new AppError("state_unavailable"); visiting.add(node);
-    const record = this.store.directory(this.accountId, this.shareId, node); if (!record) throw new AppError("state_unavailable");
+    if (visiting.has(node)) throw new AppError("state_unavailable", "workspace.dir_cycle"); visiting.add(node);
+    const record = this.store.directory(this.accountId, this.shareId, node); if (!record) throw new AppError("state_unavailable", "workspace.dir_record_missing");
     const parent = await this.directory(record.parentId, visiting);
     let child: LocalDirectory;
     try { child = await parent.child(record.name, false); }
@@ -74,7 +74,7 @@ export class FileWorkspace {
         record.volume = current.volume; record.identity = current.file;
       } catch (error) { await child.close(); throw error; }
     }
-    if (!sameIdentity(await child.identity(), { volume: record.volume, file: record.identity })) { await child.close(); throw new AppError("needs_reconciliation"); }
+    if (!sameIdentity(await child.identity(), { volume: record.volume, file: record.identity })) { await child.close(); throw new AppError("needs_reconciliation", "workspace.dir_identity_mismatch"); }
     this.opened.set(node, child); this.paths.set(node, join(this.paths.get(record.parentId)!, record.name)); return child;
   }
   private chooseName(file: FileRecord, parent: string, baseName: string, from = 0): string {
@@ -86,7 +86,7 @@ export class FileWorkspace {
   }
   async prepare(file: FileRecord): Promise<DeliveryPlan> {
     const saved = this.store.deliveryPlan(this.accountId, file.id); if (saved) { await this.directory(saved.parent); return saved; }
-    if (this.store.delivery(this.accountId, file.id)) throw new AppError("needs_reconciliation");
+    if (this.store.delivery(this.accountId, file.id)) throw new AppError("needs_reconciliation", "workspace.delivery_without_plan");
     let source: unknown; try { source = JSON.parse(file.relativePath); } catch { throw Error("invalid-source-path"); }
     if (!Array.isArray(source) || !source.length || !source.every(part => part && typeof part.id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(part.id) && typeof part.name === "string")) throw Error("invalid-source-path");
     const parts = source as SourceComponent[]; let parent = "@share";
@@ -114,7 +114,7 @@ export class FileWorkspace {
     }
     try {
       const identity = (await handle.info()).identity;
-      if (!replaced && delivery.identity !== null && !sameIdentity(identity, { volume: delivery.volume!, file: delivery.identity })) throw new AppError("needs_reconciliation");
+      if (!replaced && delivery.identity !== null && !sameIdentity(identity, { volume: delivery.volume!, file: delivery.identity })) throw new AppError("needs_reconciliation", "workspace.temp_identity_mismatch");
       if (replaced) this.store.replaceMissingTemporary(this.accountId, file.id, identity);
       else this.store.bindTemporary(this.accountId, file.id, identity);
       await directory.sync(); return handle;
@@ -128,7 +128,7 @@ export class FileWorkspace {
     let removed: boolean;
     try { removed = await (await this.directory(plan.tempParent)).removeFile(plan.tempName, { volume: delivery.volume ?? "", file: delivery.identity }); }
     catch (error) { if ((error as { code?: string }).code === "ENOENT") return; throw error; }
-    if (!removed) throw new AppError("needs_reconciliation");
+    if (!removed) throw new AppError("needs_reconciliation", "workspace.discard_identity_mismatch");
   }
   async freeBytes(): Promise<bigint> { return (await this.directory("@root")).freeBytes(); }
   async targetPath(plan: DeliveryPlan): Promise<string> { await this.directory(plan.parent); return join(this.paths.get(plan.parent)!, plan.name); }

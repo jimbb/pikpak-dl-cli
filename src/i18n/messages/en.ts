@@ -44,6 +44,8 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
   logout                 Remove the sign-in tokens and keep tasks
   watch [--output <dir>] Watch the clipboard and process the queue in the foreground
   status [task ID]       Show task status (read-only)
+  logs [--path | --lines <1-1000>]
+                         Show the diagnostic log path or recent entries (read-only)
   config --output <dir>  Set the default folder for new shares
   config --connections <1-8>
                          Set download connections per file (default 4)
@@ -74,6 +76,8 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     savedExistingFiles: mode => `Saved existing-file handling: ${mode}.`,
     cancelled: "Cancelled the unfinished work. Local files, cloud copies and operation records are kept.",
     retried: "Retry scheduled. Completed versions stay unchanged; unknown operations still need to be checked first.",
+    logPath: path => `Log file: ${path}`,
+    noLogs: path => `No runtime logs yet (path: ${path}). Logs are written automatically once the interface or watch starts.`,
   },
 
   watch: {

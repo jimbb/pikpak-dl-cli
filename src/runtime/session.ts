@@ -11,6 +11,7 @@ import { saveConnections } from "../download/connections";
 import { saveActiveFiles } from "./active-files";
 import { saveLanguage } from "../i18n/language";
 import { saveExistingFiles, type ExistingFileMode } from "../download/existing-files";
+import { describeErrorForLog, type RuntimeLogger } from "./logger";
 
 export type SessionCommand =
   | { kind: "retry"; id: string } | { kind: "retryAll" } | { kind: "cancel"; id: string }
@@ -58,7 +59,7 @@ export class RuntimeSession {
   private readonly wakers = new Set<() => void>();
   private stopped = false;
   constructor(private readonly store: Store, private readonly accountId: string, private readonly engine: SessionEngine,
-    private readonly receiver: IntakeReceiver, private readonly clipboard: Clipboard) {}
+    private readonly receiver: IntakeReceiver, private readonly clipboard: Clipboard, private readonly logger?: RuntimeLogger) {}
 
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
     this.listeners.add(listener); return () => { this.listeners.delete(listener); };
@@ -107,7 +108,7 @@ export class RuntimeSession {
         const step = new AbortController(); this.stepAbort = step; this.active = {};
         let progressed = false;
         try { progressed = await this.engine.step(AbortSignal.any([combined, step.signal])); }
-        catch { this.engine.blockPersistence(); }
+        catch (error) { this.logger?.log("ERROR", "session.unhandled", { loop: "step", ...describeErrorForLog(error) }); this.engine.blockPersistence(); }
         finally { this.stepAbort = null; this.active = {}; }
         if (!progressed && !this.pending.length) await this.idle(combined);
       }
@@ -134,7 +135,10 @@ export class RuntimeSession {
     while (!signal.aborted) {
       const controller = new AbortController(), current: CurrentScan = { shareId: null, controller, done: Promise.resolve(false) };
       this.scanning = current;
-      current.done = this.engine.scan(AbortSignal.any([signal, controller.signal])).catch(() => { this.engine.blockPersistence(); return false; });
+      current.done = this.engine.scan(AbortSignal.any([signal, controller.signal])).catch(error => {
+        this.logger?.log("ERROR", "session.unhandled", { loop: "scan", ...describeErrorForLog(error) });
+        this.engine.blockPersistence(); return false;
+      });
       const progressed = await current.done;
       this.scanning = null;
       if (!progressed && !controller.signal.aborted) await this.idle(signal);
@@ -145,7 +149,8 @@ export class RuntimeSession {
     if (!this.engine.presave) return;
     while (!signal.aborted) {
       let progressed = false;
-      try { progressed = await this.engine.presave(signal); } catch { this.engine.blockPersistence(); }
+      try { progressed = await this.engine.presave(signal); }
+      catch (error) { this.logger?.log("ERROR", "session.unhandled", { loop: "presave", ...describeErrorForLog(error) }); this.engine.blockPersistence(); }
       if (!progressed) await this.idle(signal);
     }
   }
@@ -246,6 +251,7 @@ export class RuntimeSession {
       return result;
     } catch (error) {
       const reason = error instanceof AppError ? error.code : "operation_failed";
+      this.logger?.log("WARN", "session.command_failed", { command: command.kind, ...id, reason, ...describeErrorForLog(error) });
       this.emit({ type: "command_failed", reason, ...id });
       return { ok: false, reason };
     }
@@ -268,7 +274,7 @@ export class RuntimeSession {
     const done = pollClipboard(this.clipboard, AbortSignal.any([this.running, stop.signal]), snapshot => this.receiveClipboard(snapshot),
       failed => this.emit({ type: failed ? "clipboard_unavailable" : "clipboard_recovered" }))
       // 监听异常由会话接收，避免未处理拒绝输出底层数据。
-      .catch(() => { this.engine.blockPersistence(); this.halt?.abort(); });
+      .catch(error => { this.logger?.log("ERROR", "session.unhandled", { loop: "intake", ...describeErrorForLog(error) }); this.engine.blockPersistence(); this.halt?.abort(); });
     this.intake = { stop, done };
   }
   private async stopIntake(): Promise<void> {

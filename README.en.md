@@ -201,6 +201,7 @@ When output is redirected or it runs in a script, the full-screen interface does
 .\pikpak-dl-cli-windows-x64.exe login                       # Sign in through the browser, or verify the existing session
 .\pikpak-dl-cli-windows-x64.exe watch --output D:\Downloads  # Plain-text watching in the foreground
 .\pikpak-dl-cli-windows-x64.exe status                      # View task status read-only; works while running
+.\pikpak-dl-cli-windows-x64.exe logs                        # View diagnostic logs read-only (--path / --lines)
 .\pikpak-dl-cli-windows-x64.exe retry f_1a2b3c4d             # Retry a file task
 .\pikpak-dl-cli-windows-x64.exe cancel s_1a2b3c4d            # Cancel a share task
 .\pikpak-dl-cli-windows-x64.exe config --connections 6
@@ -210,7 +211,7 @@ When output is redirected or it runs in a script, the full-screen interface does
 .\pikpak-dl-cli-windows-x64.exe logout                      # Remove the tokens and keep tasks
 ```
 
-Replace `f_1a2b3c4d` and `s_1a2b3c4d` with a file task ID (starting with `f_`) or share task ID (starting with `s_`) listed by `status`. `watch` prints a progress line every time progress crosses another 10% or every 30 seconds. Apart from `status`, commands that change anything require stopping the running interface or `watch` first. See `--help` for the full list.
+Replace `f_1a2b3c4d` and `s_1a2b3c4d` with a file task ID (starting with `f_`) or share task ID (starting with `s_`) listed by `status`. `watch` prints a progress line every time progress crosses another 10% or every 30 seconds. Apart from `status` and `logs`, commands that change anything require stopping the running interface or `watch` first. See `--help` for the full list.
 
 ### Platform notes
 

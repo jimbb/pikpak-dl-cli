@@ -23,14 +23,15 @@ export async function hashFile(file: LocalFile, size: bigint, signal?: AbortSign
 export async function reconcilePublication(store: Store, accountId: string, file: FileRecord, workspace: FileWorkspace, signal?: AbortSignal,
   options: { trustContent?: boolean } = {}): Promise<boolean> {
   const delivery = store.delivery(accountId, file.id), plan = store.deliveryPlan(accountId, file.id);
-  if (!delivery?.sha256 || !delivery.volume || !delivery.identity || !plan) throw new AppError("needs_reconciliation");
+  if (!delivery?.sha256 || !delivery.volume || !delivery.identity || !plan) throw new AppError("needs_reconciliation", "publish.missing_delivery_fields");
   const target = await workspace.directory(plan.parent);
   let existing: LocalFile;
   try { existing = await target.file(plan.name, false, true); }
   catch (error) { if ((error as { code?: string }).code === "ENOENT") return false; throw error; }
   try {
     const info = await existing.info();
-    if (info.identity.volume !== delivery.volume || info.size !== file.size) throw new AppError("needs_reconciliation");
+    if (info.identity.volume !== delivery.volume) throw new AppError("needs_reconciliation", "publish.target_volume_mismatch");
+    if (info.size !== file.size) throw new AppError("needs_reconciliation", "publish.target_size_mismatch");
     const identityMatched = sameIdentity(info.identity, { volume: delivery.volume, file: delivery.identity });
     if (!identityMatched) {
       // exFAT/FAT32 等文件系统在同卷改名后可能变更文件索引：只有临时文件已不存在且目标内容完整通过 GCID 与 SHA-256 校验时才接受。
@@ -38,11 +39,11 @@ export async function reconcilePublication(store: Store, accountId: string, file
       let tempPresent = true;
       try { const temp = await tempDirectory.file(plan.tempName, false, true); await temp.close(); }
       catch (error) { if ((error as { code?: string }).code === "ENOENT") tempPresent = false; else throw error; }
-      if (tempPresent) throw new AppError("needs_reconciliation");
+      if (tempPresent) throw new AppError("needs_reconciliation", "publish.temp_still_present");
     }
     if (!options.trustContent || !identityMatched) {
       const hash = await hashFile(existing, file.size, signal);
-      if (hash.sha256 !== delivery.sha256 || hash.gcid !== file.gcid) throw new AppError("needs_reconciliation");
+      if (hash.sha256 !== delivery.sha256 || hash.gcid !== file.gcid) throw new AppError("needs_reconciliation", "publish.target_hash_mismatch");
     }
     await target.sync();
     if (!identityMatched) store.rebindDeliveryIdentity(accountId, file.id, info.identity);
@@ -54,7 +55,7 @@ export async function reconcilePublication(store: Store, accountId: string, file
 export async function publishVerified(store: Store, accountId: string, file: FileRecord, workspace: FileWorkspace, digest: { gcid: string; sha256: string },
   signal?: AbortSignal, afterPublish: () => Promise<void> = async () => {}, options: { verified?: boolean } = {}): Promise<void> {
   if (signal?.aborted) throw signal.reason ?? Error("interrupted");
-  if (digest.gcid !== file.gcid) throw new AppError("needs_reconciliation");
+  if (digest.gcid !== file.gcid) throw new AppError("needs_reconciliation", "publish.digest_gcid_mismatch");
   let plan = await workspace.prepare(file);
   store.planPublication(accountId, file.id, plan, await workspace.targetPath(plan), digest.sha256);
   for (let attempt = 0; attempt < 1000; attempt++) {
@@ -63,16 +64,17 @@ export async function publishVerified(store: Store, accountId: string, file: Fil
     const local = await source.file(plan.tempName, false, true);
     try {
       const current = await local.info(), expected = store.delivery(accountId, file.id)!;
-      if (current.size !== file.size || !sameIdentity(current.identity, { volume: expected.volume!, file: expected.identity! })) throw new AppError("needs_reconciliation");
+      if (current.size !== file.size) throw new AppError("needs_reconciliation", "publish.temp_size_mismatch");
+      if (!sameIdentity(current.identity, { volume: expected.volume!, file: expected.identity! })) throw new AppError("needs_reconciliation", "publish.temp_identity_mismatch");
       // verified：调用方刚完成校验，临时文件身份与大小未变时不再整文件读回。
       if (!options.verified) {
         const actual = await hashFile(local, file.size, signal);
-        if (actual.sha256 !== digest.sha256 || actual.gcid !== file.gcid) throw new AppError("needs_reconciliation");
+        if (actual.sha256 !== digest.sha256 || actual.gcid !== file.gcid) throw new AppError("needs_reconciliation", "publish.temp_hash_mismatch");
       }
     } finally { await local.close(); }
     if (await source.publish(plan.tempName, target, plan.name)) {
       await afterPublish();
-      if (!await reconcilePublication(store, accountId, file, workspace, signal, { trustContent: options.verified === true })) throw new AppError("needs_reconciliation");
+      if (!await reconcilePublication(store, accountId, file, workspace, signal, { trustContent: options.verified === true })) throw new AppError("needs_reconciliation", "publish.reconcile_missing_target");
       return;
     }
     plan = await workspace.nextTarget(file, Number(store.delivery(accountId, file.id)!.publishAttempt));

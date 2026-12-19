@@ -8,6 +8,8 @@ function start(script: string) {
 type Worker = ReturnType<typeof start>;
 const readerFor = (worker: Worker) => worker.stdout.getReader();
 type Reader = ReturnType<typeof readerFor>;
+const SAFE_BRIDGE_DETAIL = /^[a-z0-9_.:-]{1,96}$/;
+
 export class ProcessBridge {
   private worker: Worker | null = null;
   private reader: Reader | null = null;
@@ -21,10 +23,11 @@ export class ProcessBridge {
     const next = this.queue.then(() => this.exchange(request)); this.queue = next.catch(() => {}); return next;
   }
   private async exchange(request: Record<string, unknown>): Promise<unknown> {
-    if (this.closed) throw Error("native-session-closed");
+    if (this.closed) throw Object.assign(Error("native-session-closed"), { detail: "bridge.already_closed" });
     if (!this.worker) { this.worker = start(this.script); this.reader = readerFor(this.worker); }
     const worker = this.worker; const reader = this.reader!;
-    const timeout = setTimeout(() => worker.kill(), 15000);
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; worker.kill(); }, 15000);
     let result: Record<string, unknown>;
     try {
       if (!this.ready) {
@@ -35,11 +38,19 @@ export class ProcessBridge {
       }
       worker.stdin.write(`${JSON.stringify(request)}\n`); await worker.stdin.flush();
       result = JSON.parse(await this.line(reader)) as Record<string, unknown>;
-    } catch { await this.close(); throw Error("native-session-closed"); }
+    } catch (error) {
+      await this.close();
+      const action = typeof request.action === "string" && /^[a-z]+$/.test(request.action) ? request.action : "unknown";
+      const cause = timedOut ? "timeout" : error instanceof Error && error.message === "native-initialization-failed" ? "init_failed"
+        : error instanceof Error && error.message === "native-response-too-large" ? "response_too_large"
+        : error instanceof Error && error.message === "native-session-closed" ? "eof" : "io_error";
+      throw Object.assign(Error("native-session-closed"), { detail: `bridge.${action}.${cause}` });
+    }
     finally { clearTimeout(timeout); }
     if (result.ok !== true) {
       const code = ["EEXIST", "ENOENT", "ENOSPC", "EACCES", "EBUSY", "unsafe-path"].includes(String(result.code)) ? String(result.code) : "native-failure";
-      throw Object.assign(Error(code), { code });
+      const detail = typeof result.detail === "string" && SAFE_BRIDGE_DETAIL.test(result.detail) ? result.detail : undefined;
+      throw Object.assign(Error(code), detail ? { code, detail } : { code });
     }
     return result.value;
   }

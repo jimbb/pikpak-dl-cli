@@ -17,10 +17,11 @@ import { configuredActiveFiles } from "./active-files";
 import { collectShareAccess } from "../auth/share-access";
 import type { AccountTier } from "../pikpak/tier";
 import { scanBlockingPauses } from "../state/model";
+import { describeErrorForLog, type LogFields, type LogLevel, type RuntimeLogger } from "./logger";
 
 export type RuntimeEvent = { type: string; id?: string; reason?: string; count?: number; bytes?: bigint; size?: bigint; mode?: string };
 export type ActiveTarget = { fileId: string; shareId: string };
-export type EngineOptions = { tier?: Pick<AccountTier, "refresh" | "cap"> };
+export type EngineOptions = { tier?: Pick<AccountTier, "refresh" | "cap">; logger?: RuntimeLogger };
 // 手动释放的预览：可释放的副本数、合计大小、其中未完成文件的副本数，以及释放后会删除的记录数（已完成或已取消的文件，没有文件的已取消分享各算一条）；
 // 不能释放时给出原因。
 export type ReleasePreview = { ok: true; copies: number; bytes: bigint; unfinished: number; removed: number } | { ok: false; reason: string };
@@ -77,9 +78,19 @@ export class Engine {
   subscribe(listener: (event: RuntimeEvent) => void): () => void {
     this.listeners.add(listener); return () => { this.listeners.delete(listener); };
   }
+  private log(level: LogLevel, event: string, fields?: LogFields): void {
+    this.options.logger?.log(level, event, fields);
+  }
   private event(event: RuntimeEvent): void {
     // 文件交付完成或副本释放后可能腾出空间，预先转存立即重新评估。
     if (event.type === "completed" || event.type === "copy_released") this.presaveWaitUntil = 0;
+    if (event.type !== "progress") {
+      const level: LogLevel = ["paused", "attention", "file_waiting", "scan_waiting", "scan_incomplete",
+        "copy_release_failed", "copy_release_denied", "copy_release_skipped", "task_remove_failed"].includes(event.type) ? "WARN" : "INFO";
+      this.log(level, `event.${event.type}`, {
+        id: event.id, reason: event.reason, count: event.count, bytes: event.bytes, size: event.size, mode: event.mode,
+      });
+    }
     this.report(event);
     for (const listener of this.listeners) listener(event);
   }
@@ -223,9 +234,16 @@ export class Engine {
       if (remove) for (const fileId of target.fileIds) this.store.forgetFile(this.drive.accountId, fileId);
     } else if (result.outcome === "changed") this.event({ type: "copy_release_skipped", id, reason: "copy_changed" });
     else if (result.outcome === "skipped") this.event({ type: "copy_release_skipped", id, reason: "copy_in_use" });
-    else if (result.outcome === "denied") this.event({ type: "copy_release_denied", id, reason: result.reason });
-    else if (result.outcome === "failed") this.event({ type: "copy_release_failed", id, reason: releaseFailure(result.error) });
-    else this.event({ type: "attention", id, reason: "operation_needs_reconciliation" });
+    else if (result.outcome === "denied") {
+      this.log("WARN", "release.denied", { file: id, providerReason: result.reason });
+      this.event({ type: "copy_release_denied", id, reason: result.reason });
+    } else if (result.outcome === "failed") {
+      this.log("WARN", "release.failed", { file: id, ...describeErrorForLog(result.error) });
+      this.event({ type: "copy_release_failed", id, reason: releaseFailure(result.error) });
+    } else {
+      this.log("WARN", "release.unconfirmed", { file: id });
+      this.event({ type: "attention", id, reason: "operation_needs_reconciliation" });
+    }
   }
   // 删除未完成或已取消文件的记录前先删除它的未完成临时文件（improve-intake-feedback-and-cleanup 决策 3）；
   // 失败时报告原因并返回 false，记录保留。已完成文件的临时文件已改名发布，不处理。
@@ -236,7 +254,10 @@ export class Engine {
       if (file.state === "completed" || !this.store.delivery(account, fileId)) continue;
       let workspace: FileWorkspace | null = null;
       try { workspace = await FileWorkspace.open(this.store, account, file.shareId, this.filesystem, false); await workspace.discardTemporary(file); }
-      catch (error) { this.event({ type: "task_remove_failed", id: fileId, reason: error instanceof AppError ? error.code : "target_unavailable" }); return false; }
+      catch (error) {
+        this.log("WARN", "workspace.discard_failed", { file: fileId, share: file.shareId, ...describeErrorForLog(error) });
+        this.event({ type: "task_remove_failed", id: fileId, reason: error instanceof AppError ? error.code : "target_unavailable" }); return false;
+      }
       finally { await workspace?.close(); }
     }
     return true;
@@ -294,7 +315,10 @@ export class Engine {
   }
   private async openWorkspace(file: FileRecord): Promise<FileWorkspace> {
     try { return await FileWorkspace.open(this.store, this.drive.accountId, file.shareId, this.filesystem); }
-    catch (error) { this.pause("target_unavailable", file.id); throw error; }
+    catch (error) {
+      this.log("ERROR", "workspace.open_failed", { file: file.id, share: file.shareId, ...describeErrorForLog(error) });
+      this.pause("target_unavailable", file.id); throw error;
+    }
   }
   private local(file: FileRecord): Promise<FileWorkspace> {
     return this.serializeWorkspace(() => this.openWorkspace(file));
@@ -342,10 +366,16 @@ export class Engine {
     } catch { /* 只读验证尚未通过，保留暂停，不转存或清理。 */ }
   }
   async reconcile(signal: AbortSignal): Promise<void> {
-    for (const item of this.store.unresolved(this.drive.accountId)) {
+    const unresolved = this.store.unresolved(this.drive.accountId);
+    if (unresolved.length) this.log("INFO", "reconcile.start", { pending: unresolved.length });
+    for (const item of unresolved) {
       if (signal.aborted || this.blocked) return;
       const operation = this.store.operation(this.drive.accountId, item.id), file = this.store.file(this.drive.accountId, item.fileId);
       if (operation.kind !== "publish" && this.store.rateLimited(this.drive.accountId)) continue;
+      this.log("INFO", "reconcile.item", {
+        op: operation.id, kind: operation.kind, opStatus: operation.status, sent: Boolean(operation.payload.sent),
+        hasTaskId: Boolean(operation.taskId), file: file.id, share: file.shareId, state: file.state, lastError: file.lastError,
+      });
       let workspace: FileWorkspace | undefined;
       try {
         if (operation.kind === "restore") {
@@ -366,7 +396,16 @@ export class Engine {
             await publishVerified(this.store, this.drive.accountId, current, workspace, { gcid: current.gcid, sha256: delivery.sha256! }, signal);
           }
         }
+        const after = this.store.file(this.drive.accountId, file.id);
+        this.log("INFO", "reconcile.ok", { op: operation.id, kind: operation.kind, file: file.id, state: after.state });
       } catch (error) {
+        const delivery = this.store.delivery(this.drive.accountId, file.id);
+        this.log(signal.aborted ? "INFO" : "ERROR", "reconcile.failed", {
+          op: operation.id, kind: operation.kind, opStatus: operation.status, sent: Boolean(operation.payload.sent),
+          hasTaskId: Boolean(operation.taskId), file: file.id, share: file.shareId, state: file.state, cancelled: file.cancelled,
+          hasCopy: Boolean(this.store.copyForFile(this.drive.accountId, file.id)), hasDelivery: Boolean(delivery),
+          hasSha256: Boolean(delivery?.sha256), aborted: signal.aborted, ...describeErrorForLog(error),
+        });
         if (signal.aborted) return;
         // 转存被服务端以空间不足拒绝：文件已记为等待云端空间，不需要核对。
         if (error instanceof RestoreSpaceError) continue;
@@ -409,13 +448,19 @@ export class Engine {
         return false;
       }
       if (error instanceof ShareScanError || (error instanceof AppError && error.code === "share_access_required")) {
+        this.log("WARN", "scan.waiting", { share: scan.shareId, ...describeErrorForLog(error) });
         this.event({ type: "scan_waiting", id: scan.shareId, reason: error instanceof ShareScanError ? error.reason : "access_required" });
-      } else if (error instanceof AppError && ["authorization_failed", "login_required", "credentials_unavailable", "account_mismatch"].includes(error.code)) this.pause("authentication");
-      else if (error instanceof ProviderError) {
+      } else if (error instanceof AppError && ["authorization_failed", "login_required", "credentials_unavailable", "account_mismatch"].includes(error.code)) {
+        this.log("WARN", "scan.auth_paused", { share: scan.shareId, ...describeErrorForLog(error) });
+        this.pause("authentication");
+      } else if (error instanceof ProviderError) {
+        this.log("WARN", "scan.provider_error", { share: scan.shareId, ...describeErrorForLog(error) });
         if (error.status === 429) this.store.rateLimit(account, error.retryAfterMs ?? 60000);
         this.store.scanRetry(scan);
+      } else {
+        this.log("ERROR", "scan.failed", { share: scan.shareId, ...describeErrorForLog(error) });
+        this.pause("database");
       }
-      else this.pause("database");
     } finally { this.scanningShare = null; }
     return true;
   }
@@ -466,7 +511,7 @@ export class Engine {
         this.event({ type: "presaved", id: file.id });
         return true;
       });
-    } catch (error) { return this.failed(error, file, accessReference, signal); }
+    } catch (error) { return this.failed(error, file, accessReference, signal, "presave"); }
   }
 
   async step(signal: AbortSignal): Promise<boolean> {
@@ -564,7 +609,7 @@ export class Engine {
           this.event({ type: "completed", id: target.id });
         };
       }
-    } catch (error) { return this.failed(error, file, accessReference, signal); }
+    } catch (error) { return this.failed(error, file, accessReference, signal, "step"); }
     finally { await workspace?.close(); }
     // 同时下载数为 1 时在本步内完成，顺序与单执行器相同；否则交给下载池并立即返回。
     if (capacity === 1) return this.deliver(file, accessReference, signal, delivery);
@@ -575,7 +620,7 @@ export class Engine {
   private async deliver(file: FileRecord, accessReference: string, signal: AbortSignal, delivery: Delivery): Promise<boolean> {
     let workspace: FileWorkspace | undefined;
     try { workspace = await this.local(file); await delivery(workspace, signal); return true; }
-    catch (error) { return this.failed(error, file, accessReference, signal); }
+    catch (error) { return this.failed(error, file, accessReference, signal, "deliver"); }
     finally { await workspace?.close(); }
   }
   private launch(file: FileRecord, accessReference: string, delivery: Delivery): void {
@@ -594,11 +639,13 @@ export class Engine {
   }
 
   // 下载、转存与发布错误的分类；串行步骤与下载池共用。返回值与 step 相同。
-  private async failed(error: unknown, file: FileRecord, accessReference: string, signal: AbortSignal): Promise<boolean> {
+  private async failed(error: unknown, file: FileRecord, accessReference: string, signal: AbortSignal, stage: "presave" | "step" | "deliver"): Promise<boolean> {
     const account = this.drive.accountId;
     const progressed = this.progressed.delete(file.id);
     if (signal.aborted) return false;
     const current = this.store.file(account, file.id);
+    const delivery = this.store.delivery(account, file.id);
+    const hasCopy = Boolean(this.store.copyForFile(account, file.id));
     const code = (error as { code?: string }).code;
     if (this.store.paused(account)) return false;
     if (code === "ENOSPC") this.pause("local_space", file.id);
@@ -626,6 +673,15 @@ export class Engine {
       else this.store.transientFailure(account, file.id, error instanceof DownloadError ? error.code : "remote_request_failed", Date.now(), progressed);
     } else if (code?.startsWith("SQLITE_")) this.pause("database");
     else this.store.fileError(account, file.id, "local_operation_failed", true);
-    this.event({ type: "file_waiting", id: file.id, reason: this.store.file(account, file.id).lastError ?? "paused" }); return true;
+    const after = this.store.file(account, file.id);
+    const paused = this.store.paused(account);
+    const level: LogLevel = after.state === "needs_attention" || after.state === "failed" || paused?.reason === "database" ? "ERROR" : "WARN";
+    this.log(level, "engine.failed", {
+      stage, file: file.id, share: file.shareId, state: current.state, afterState: after.state, lastError: after.lastError,
+      retries: after.retries, progressed, pause: paused?.reason, hasCopy, hasDelivery: Boolean(delivery),
+      hasSha256: Boolean(delivery?.sha256), checkpoint: delivery?.checkpoint, publishAttempt: delivery?.publishAttempt,
+      ...describeErrorForLog(error),
+    });
+    this.event({ type: "file_waiting", id: file.id, reason: after.lastError ?? "paused" }); return true;
   }
 }

@@ -201,6 +201,7 @@ PikPak の各言語のクライアントでコピーした共有テキストに�
 .\pikpak-dl-cli-windows-x64.exe login                       # ブラウザでログイン、または既存のセッションを確認
 .\pikpak-dl-cli-windows-x64.exe watch --output D:\Downloads  # テキスト出力のみのフォアグラウンド監視
 .\pikpak-dl-cli-windows-x64.exe status                      # タスクの状態を読み取り専用で表示（実行中でも使用可）
+.\pikpak-dl-cli-windows-x64.exe logs                        # 診断ログを読み取り専用で表示（--path / --lines 対応）
 .\pikpak-dl-cli-windows-x64.exe retry f_1a2b3c4d             # ファイルのタスクを再試行
 .\pikpak-dl-cli-windows-x64.exe cancel s_1a2b3c4d            # 共有のタスクをキャンセル
 .\pikpak-dl-cli-windows-x64.exe config --connections 6
@@ -210,7 +211,7 @@ PikPak の各言語のクライアントでコピーした共有テキストに�
 .\pikpak-dl-cli-windows-x64.exe logout                      # トークンを削除し、タスクは保持
 ```
 
-例の `f_1a2b3c4d`、`s_1a2b3c4d` は、`status` に表示されるファイルのタスク ID（`f_` で始まる）または共有のタスク ID（`s_` で始まる）に置き換えてください。`watch` の進捗は 10% を超えるごと、または 30 秒ごとに一行出力されます。`status` 以外の書き込みを伴う操作は、実行中の画面または `watch` を先に停止する必要があります。全コマンドは `--help` で確認できます。
+例の `f_1a2b3c4d`、`s_1a2b3c4d` は、`status` に表示されるファイルのタスク ID（`f_` で始まる）または共有のタスク ID（`s_` で始まる）に置き換えてください。`watch` の進捗は 10% を超えるごと、または 30 秒ごとに一行出力されます。`status` と `logs` 以外の書き込みを伴う操作は、実行中の画面または `watch` を先に停止する必要があります。全コマンドは `--help` で確認できます。
 
 ### プラットフォームごとの注意
 

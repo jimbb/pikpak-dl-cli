@@ -212,7 +212,7 @@ export class Store {
     this.share(accountId, shareId);
     const current = this.get<{ volume: string | null; identity: string | null }>("SELECT root_volume AS volume,root_identity AS identity FROM shares WHERE id=?", shareId)!;
     if (current.volume === null && current.identity === null) this.run("UPDATE shares SET root_volume=?,root_identity=? WHERE id=?", identity.volume, identity.file, shareId);
-    else if (current.volume !== identity.volume || current.identity !== identity.file) throw new AppError("needs_reconciliation");
+    else if (current.volume !== identity.volume || current.identity !== identity.file) throw new AppError("needs_reconciliation", "store.root_identity_mismatch");
   }
   // 修改默认下载目录时，把本地还没有任何内容的分享改到新目录：根目录从未打开、没有目录映射、没有文件的交付记录。
   // 已开始或已完成的分享保留原目录，因为它们的临时文件、目录映射和成品都在那里。
@@ -248,9 +248,9 @@ export class Store {
   }
   replaceDirectoryIdentity(accountId: string, shareId: string, record: DirectoryRecord, identity: FileIdentity): void {
     this.share(accountId, shareId);
-    if (this.pendingPublication(accountId, shareId)) throw new AppError("needs_reconciliation");
+    if (this.pendingPublication(accountId, shareId)) throw new AppError("needs_reconciliation", "store.pending_publication");
     if (this.run("UPDATE directories SET volume=?,identity=? WHERE share_id=? AND node_id=? AND volume=? AND identity=?",
-      identity.volume, identity.file, shareId, record.nodeId, record.volume, record.identity).changes !== 1) throw new AppError("needs_reconciliation");
+      identity.volume, identity.file, shareId, record.nodeId, record.volume, record.identity).changes !== 1) throw new AppError("needs_reconciliation", "store.dir_replace_conflict");
   }
   reserveName(accountId: string, fileId: string, parentId: string, name: string, folded: string): boolean {
     const file = this.file(accountId, fileId);
@@ -416,7 +416,7 @@ export class Store {
   beginOperation(accountId: string, fileId: string, kind: "restore" | "delete" | "publish", payload: OperationPayload = {}): string {
     return this.transaction(() => {
       const file = this.file(accountId, fileId);
-      if (this.get("SELECT id FROM operations WHERE file_id=? AND kind=? AND status<>'confirmed'", fileId, kind)) throw new AppError("needs_reconciliation");
+      if (this.get("SELECT id FROM operations WHERE file_id=? AND kind=? AND status<>'confirmed'", fileId, kind)) throw new AppError("needs_reconciliation", `store.unresolved_${kind}_exists`);
       const id = identifier("o");
       this.run("INSERT INTO operations(id,account_id,file_id,kind,status,secret_ref,expected_version,created_at,payload_json) VALUES(?,?,?,?,'intent',?,?,?,?)", id, accountId, fileId, kind,
         this.share(accountId, file.shareId).secretRef, `${file.size}:${file.gcid}`, timestamp(), JSON.stringify(payload));
@@ -588,18 +588,18 @@ export class Store {
   }
   submitted(accountId: string, operationId: string, taskId: string): void {
     const result = this.run("UPDATE operations SET status='submitted',task_id=? WHERE id=? AND account_id=? AND status='intent'", taskId, operationId, accountId);
-    if (result.changes !== 1) throw new AppError("needs_reconciliation");
+    if (result.changes !== 1) throw new AppError("needs_reconciliation", "store.operation_not_intent");
   }
   recordCopy(accountId: string, operationId: string, copy: { remoteId: string; parentId: string; size: bigint; gcid: string }): string {
     return this.transaction(() => {
       const operation = this.get<{ fileId: string }>("SELECT file_id AS fileId FROM operations WHERE id=? AND account_id=? AND kind='restore' AND status='submitted'", operationId, accountId);
-      if (!operation) throw new AppError("needs_reconciliation");
+      if (!operation) throw new AppError("needs_reconciliation", "store.operation_not_submitted");
       const file = this.file(accountId, operation.fileId);
-      if (copy.size !== file.size || copy.gcid !== file.gcid) throw new AppError("needs_reconciliation");
+      if (copy.size !== file.size || copy.gcid !== file.gcid) throw new AppError("needs_reconciliation", "store.copy_version_mismatch");
       this.run("INSERT INTO copies(id,account_id,remote_id,parent_id,size,gcid,ownership,operation_id) VALUES(?,?,?,?,?,?,'unverified',?) ON CONFLICT(account_id,remote_id) DO NOTHING",
         identifier("c"), accountId, copy.remoteId, copy.parentId, copy.size.toString(), copy.gcid, operationId);
       const actual = this.get<{ id: string; parentId: string; size: string; gcid: string }>("SELECT id,parent_id AS parentId,size,gcid FROM copies WHERE account_id=? AND remote_id=?", accountId, copy.remoteId)!;
-      if (actual.parentId !== copy.parentId || actual.size !== copy.size.toString() || actual.gcid !== copy.gcid) throw new AppError("needs_reconciliation");
+      if (actual.parentId !== copy.parentId || actual.size !== copy.size.toString() || actual.gcid !== copy.gcid) throw new AppError("needs_reconciliation", "store.copy_conflict");
       this.run("INSERT OR IGNORE INTO copy_references VALUES(?,?,?)", actual.id, file.id, accountId);
       this.run("UPDATE operations SET status='confirmed',result_id=? WHERE id=?", copy.remoteId, operationId);
       // 来源关联不自动赋予创建归属；回收模块必须另有已验证的创建证据。
@@ -641,27 +641,27 @@ export class Store {
     this.file(accountId, fileId); this.run("UPDATE deliveries SET plan_json=? WHERE file_id=?", JSON.stringify(plan), fileId);
   }
   bindTemporary(accountId: string, fileId: string, identity: FileIdentity): void {
-    const delivery = this.delivery(accountId, fileId); if (!delivery) throw new AppError("invalid_transition");
-    if (delivery.identity !== null && (delivery.identity !== identity.file || delivery.volume !== identity.volume)) throw new AppError("needs_reconciliation");
+    const delivery = this.delivery(accountId, fileId); if (!delivery) throw new AppError("invalid_transition", "store.bind_missing_delivery");
+    if (delivery.identity !== null && (delivery.identity !== identity.file || delivery.volume !== identity.volume)) throw new AppError("needs_reconciliation", "store.temp_identity_mismatch");
     this.run("UPDATE deliveries SET file_volume=?,file_identity=? WHERE file_id=?", identity.volume, identity.file, fileId);
   }
   // 同卷未完成交付更新文件索引：用于已校验句柄在写入或同卷改名后由文件系统（如 exFAT/FAT32）变更索引的情况。
   rebindDeliveryIdentity(accountId: string, fileId: string, identity: FileIdentity): void {
     const delivery = this.delivery(accountId, fileId);
-    if (!delivery || delivery.completedAt !== null || delivery.volume !== identity.volume) throw new AppError("needs_reconciliation");
+    if (!delivery || delivery.completedAt !== null || delivery.volume !== identity.volume) throw new AppError("needs_reconciliation", "store.rebind_invalid");
     if (this.run("UPDATE deliveries SET file_identity=? WHERE file_id=? AND account_id=? AND file_volume=? AND completed_at IS NULL",
-      identity.file, fileId, accountId, identity.volume).changes !== 1) throw new AppError("needs_reconciliation");
+      identity.file, fileId, accountId, identity.volume).changes !== 1) throw new AppError("needs_reconciliation", "store.rebind_not_updated");
   }
   replaceMissingTemporary(accountId: string, fileId: string, identity: FileIdentity): void {
     const file = this.file(accountId, fileId); const delivery = this.delivery(accountId, fileId);
-    if (!delivery || delivery.sha256 !== null || ["publishing", "completed", "reconciling"].includes(file.state)) throw new AppError("needs_reconciliation");
+    if (!delivery || delivery.sha256 !== null || ["publishing", "completed", "reconciling"].includes(file.state)) throw new AppError("needs_reconciliation", "store.replace_temp_forbidden");
     this.run("UPDATE deliveries SET file_volume=?,file_identity=?,checkpoint='0',prefix_sha256=NULL,ranges_json=? WHERE file_id=?",
       identity.volume, identity.file, this.keptMode(delivery.ranges), fileId);
   }
   planPublication(accountId: string, fileId: string, plan: DeliveryPlan, targetPath: string, sha256: string): void {
     this.transaction(() => {
       const file = this.file(accountId, fileId); const delivery = this.delivery(accountId, fileId);
-      if (!delivery?.identity || !delivery.volume || !["verifying", "publishing", "reconciling"].includes(file.state) || !/^[a-f0-9]{64}$/.test(sha256)) throw new AppError("invalid_transition");
+      if (!delivery?.identity || !delivery.volume || !["verifying", "publishing", "reconciling"].includes(file.state) || !/^[a-f0-9]{64}$/.test(sha256)) throw new AppError("invalid_transition", "store.plan_pub_invalid");
       const attempt = Number(delivery.publishAttempt + 1n);
       const operation = this.operationFor(accountId, fileId, "publish");
       if (operation) this.updateOperation(accountId, operation.id, { status: "intent", payload: { targetPath, attempt } });
@@ -684,7 +684,7 @@ export class Store {
   completePublication(accountId: string, fileId: string, identity: FileIdentity, sha256: string): void {
     this.transaction(() => {
       const file = this.file(accountId, fileId); const delivery = this.delivery(accountId, fileId);
-      if (!delivery || !["publishing", "reconciling"].includes(file.state) || delivery.identity !== identity.file || delivery.volume !== identity.volume || delivery.sha256 !== sha256) throw new AppError("needs_reconciliation");
+      if (!delivery || !["publishing", "reconciling"].includes(file.state) || delivery.identity !== identity.file || delivery.volume !== identity.volume || delivery.sha256 !== sha256) throw new AppError("needs_reconciliation", "store.complete_pub_mismatch");
       this.run("UPDATE deliveries SET completed_at=? WHERE file_id=?", timestamp(), fileId);
       this.run("UPDATE files SET state='completed',last_error=NULL WHERE id=?", fileId);
       this.run("UPDATE operations SET status='confirmed' WHERE file_id=? AND kind='publish' AND status<>'confirmed'", fileId);

@@ -74,7 +74,7 @@ export class SpaceManager {
         const result = await this.drive.api.request(this.drive.accountId, "/drive/v1/files:batchDelete", {
           ...(signal ? { signal } : {}), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [candidate.remoteId] }),
         }, () => {
-          if (!this.store.canReclaim(this.drive.accountId, candidate.id)) throw new AppError("needs_reconciliation");
+          if (!this.store.canReclaim(this.drive.accountId, candidate.id)) throw new AppError("needs_reconciliation", "space.cannot_reclaim");
           this.store.transaction(() => { this.store.updateOperation(this.drive.accountId, operationId, { payload: { sent: true } }); this.store.copyState(this.drive.accountId, candidate.id, "deleting"); });
         });
         this.store.updateOperation(this.drive.accountId, operationId, { status: "submitted", payload: { outcome: "delete_accepted" }, ...(typeof result.task_id === "string" ? { taskId: result.task_id } : {}) });
@@ -126,7 +126,7 @@ export class SpaceManager {
         const result = await this.drive.api.request(account, "/drive/v1/files:batchDelete", {
           ...(signal ? { signal } : {}), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: sending.map(item => item.copy.remoteId) }),
         }, () => {
-          if (!sending.every(item => this.store.canRelease(account, item.copy.id))) throw new AppError("needs_reconciliation");
+          if (!sending.every(item => this.store.canRelease(account, item.copy.id))) throw new AppError("needs_reconciliation", "space.cannot_release");
           this.store.transaction(() => { for (const item of sending) this.store.releaseCopy(account, item.copy.id, "deleting", operations.get(item.copy.id)); });
         }, { quiet: true });
         if (typeof result.task_id === "string") taskId = result.task_id;
@@ -192,7 +192,7 @@ export class SpaceManager {
     return outcome;
   }
   async reconcile(operation: Operation, needed = 0n, signal?: AbortSignal): Promise<boolean> {
-    if (operation.kind !== "delete" || !operation.payload.copyId) throw new AppError("needs_reconciliation");
+    if (operation.kind !== "delete" || !operation.payload.copyId) throw new AppError("needs_reconciliation", "space.invalid_delete_op");
     const copy = this.store.copy(this.drive.accountId, operation.payload.copyId);
     if (!operation.payload.sent) {
       this.store.updateOperation(this.drive.accountId, operation.id, { status: "confirmed", payload: { outcome: "not_submitted" } }); return true;

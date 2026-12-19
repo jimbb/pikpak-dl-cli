@@ -48,6 +48,8 @@ export const zhCN = {
   logout                 清除认证令牌并保留任务
   watch [--output <目录>] 前台监听剪贴板并处理下载队列
   status [任务ID]        只读查看任务状态
+  logs [--path | --lines <1-1000>]
+                         只读查看运行诊断日志路径或最近记录
   config --output <目录> 设置新分享的默认目录
   config --connections <1-8>
                          设置单个文件的下载连接数（默认 4）
@@ -78,6 +80,8 @@ export const zhCN = {
     savedExistingFiles: (mode: string) => `已保存同名文件处理方式：${mode}。`,
     cancelled: "已取消未完成工作；本地文件、云端副本和操作记录均保留。",
     retried: "已安排重试；已完成版本保持不变，未知操作仍需先核对。",
+    logPath: (path: string) => `日志文件：${path}`,
+    noLogs: (path: string) => `尚无运行日志（路径：${path}）。启动界面或 watch 后会自动写入。`,
   },
 
   watch: {
