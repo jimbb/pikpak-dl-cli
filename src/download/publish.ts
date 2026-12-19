@@ -1,11 +1,10 @@
 import { AppError } from "../errors";
 import type { Store, FileRecord } from "../state/store";
 import type { LocalFile } from "../platform/files";
-import { READ_BLOCK, sameIdentity } from "../platform/files";
+import { readBlockFor, sameIdentity } from "../platform/files";
 import { ContentHasher } from "./gcid";
 import type { FileWorkspace } from "./workspace";
 
-const DIRECT_READ_BLOCK = 2 * 1024 * 1024;
 export type PublishFileDiagnostic = { direct?: boolean; attachFallback?: string };
 
 function fileDiagnostic(file: LocalFile): PublishFileDiagnostic {
@@ -18,7 +17,7 @@ function fileDiagnostic(file: LocalFile): PublishFileDiagnostic {
 
 export async function hashFile(file: LocalFile, size: bigint, signal?: AbortSignal, onProgress?: (bytes: bigint) => void): Promise<{ gcid: string; sha256: string }> {
   const hash = new ContentHasher(size); let offset = 0n;
-  const blockSize = (file as { direct?: unknown }).direct === false ? READ_BLOCK : DIRECT_READ_BLOCK;
+  const blockSize = readBlockFor(file);
   while (offset < size) {
     if (signal?.aborted) throw signal.reason ?? Error("interrupted");
     const length = Number(size - offset < BigInt(blockSize) ? size - offset : BigInt(blockSize));

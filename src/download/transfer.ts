@@ -1,5 +1,5 @@
 import type { Store, FileRecord, CopyRecord } from "../state/store";
-import { READ_BLOCK, type LocalFile } from "../platform/files";
+import { readBlockFor, type LocalFile } from "../platform/files";
 import type { RemoteFile } from "../pikpak/drive";
 import { ContentHasher } from "./gcid";
 import { hashFile, publishVerified } from "./publish";
@@ -13,11 +13,14 @@ import { NodeAvailability } from "./availability";
 export { DownloadError } from "./download-error";
 import type { DownloadTransport } from "./range-worker";
 export type { DownloadTransport } from "./range-worker";
+const SEQUENTIAL_SAVE_EVERY = 4n * 1048576n;
+
 async function prefix(file: LocalFile, size: bigint, bytes: bigint, signal?: AbortSignal): Promise<ContentHasher> {
   const hash = new ContentHasher(size); let offset = 0n;
+  const blockSize = BigInt(readBlockFor(file));
   while (offset < bytes) {
     if (signal?.aborted) throw signal.reason ?? Error("interrupted");
-    const chunk = await file.read(offset, Number(bytes - offset < BigInt(READ_BLOCK) ? bytes - offset : BigInt(READ_BLOCK)));
+    const chunk = await file.read(offset, Number(bytes - offset < blockSize ? bytes - offset : blockSize));
     if (!chunk.byteLength) throw new DownloadError("truncated_content");
     hash.update(chunk); offset += BigInt(chunk.byteLength);
   }
@@ -65,10 +68,10 @@ export async function download(store: Store, accountId: string, file: FileRecord
   // 两条路径共用一份地址租约：地址能用就一直用，定期只核对版本（keep-download-address）。
   const clock = options.now ?? Date.now, lease = new UrlLease(check, clock);
   const local = await workspace.temporary(file);
-  let offset = 0n, hasher = new ContentHasher(file.size), checkpoint = 0n;
+  let offset = 0n, hasher = new ContentHasher(file.size), checkpoint = 0n, lastSaveAt = clock();
   let closed = false, sequential = false;
   const save = async () => {
-    await local.sync(); store.checkpoint(accountId, file.id, offset, hasher.prefixDigest()); checkpoint = offset;
+    await local.sync(); store.checkpoint(accountId, file.id, offset, hasher.prefixDigest()); checkpoint = offset; lastSaveAt = clock();
   };
   // 单连接顺序路径：只有一个在途下载连接，每段开始前取租约（最长 30 秒核对一次版本，地址不变）。
   // restarts：已用掉的 Range 重启次数；从分段路径回退时已用掉 1 次，再次出现 Range 异常直接报 range_mismatch。
@@ -141,7 +144,7 @@ export async function download(store: Store, accountId: string, file: FileRecord
           if (signal.aborted) throw signal.reason ?? Error("interrupted");
           if (offset + BigInt(part.value.byteLength) > stop) throw new DownloadError("range_mismatch");
           availability.received(); await local.write(offset, part.value); hasher.update(part.value); offset += BigInt(part.value.byteLength); progress(offset);
-          if (offset - checkpoint >= 1048576n) await save();
+          if (offset - checkpoint >= SEQUENTIAL_SAVE_EVERY || (offset - checkpoint >= 1048576n && (checkpoint === 0n || clock() - lastSaveAt >= 3000))) await save();
         }
       } finally { clearTimeout(timer); await reader.cancel().catch(() => {}); }
       if (offset !== stop) throw new DownloadError("truncated_content");

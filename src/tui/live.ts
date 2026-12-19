@@ -25,7 +25,7 @@ export type LiveOptions = {
   activate?: () => void;
   // 本地文件是否存在：true 存在，false 不存在，null 无法判断（保留上次结果）。
   exists?: (path: string) => Promise<boolean | null>;
-  now?: () => number; snapshotMs?: number; flushMs?: number; quotaMs?: number; localMs?: number; maxEvents?: number;
+  now?: () => number; snapshotMs?: number; flushMs?: number; quotaMs?: number; localMs?: number; presenceMs?: number; maxEvents?: number;
 };
 // 剪贴板接收的结果事件；一次复制可能产生多条，窗口只前置一次。
 const intakeEvents = new Set(["received", "received_cancelled", "intake_issues"]);
@@ -82,7 +82,9 @@ export class LiveController implements TuiController {
       } catch { /* 任务库关闭时忽略。 */ }
     }, this.options.snapshotMs ?? 500));
     this.timers.push(setInterval(() => void this.refreshQuota(), this.options.quotaMs ?? 60_000));
-    this.timers.push(setInterval(() => { void this.refreshLocal(); void this.refreshPresence(); }, this.options.localMs ?? 10_000));
+    this.timers.push(setInterval(() => void this.refreshLocal(), this.options.localMs ?? 10_000));
+    // 已完成文件存在性巡检默认 60 秒一次（避免大量已完成文件每 10 秒全量 stat）；完成事件仍立即刷新。
+    this.timers.push(setInterval(() => void this.refreshPresence(), this.options.presenceMs ?? this.options.localMs ?? 60_000));
     void this.refreshQuota(); void this.refreshLocal(); void this.refreshPresence(); this.refreshAccount();
   }
   dispose(): void {

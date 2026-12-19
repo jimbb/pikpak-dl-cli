@@ -1,6 +1,6 @@
 import { createHash, type Hash } from "node:crypto";
 import type { FileRecord, Store } from "../state/store";
-import { READ_BLOCK, type LocalFile } from "../platform/files";
+import { readBlockFor, type LocalFile } from "../platform/files";
 import { CHUNK_SIZE, MAX_RANGES, type ByteRange } from "../state/ranges";
 import { ContentHasher } from "./gcid";
 import { ChunkPlan, ConnectionGate, chunkLength, type Chunk } from "./chunks";
@@ -9,7 +9,7 @@ import { DownloadError } from "./download-error";
 import type { Lease, UrlLease } from "./lease";
 import { NodeAvailability } from "./availability";
 
-const SAVE_EVERY = 4n * 1048576n, READ = BigInt(READ_BLOCK);
+const SAVE_EVERY = 4n * 1048576n;
 // 失败预算（决策 8）：同一分块连续 3 次请求没有收到新字节就失败，或全文件连续 6 次这样的请求失败且期间没有分块完成。
 // 收到过新字节的请求断开时预算清零：CDN 单连接只有几十 KiB/s，一个 8 MiB 分块要几分钟，只在分块完成时清零的话，
 // 长时间下载中零星的断线会累计到预算上限，整个文件随之停下（fix-concurrent-download-disconnects）。
@@ -23,9 +23,10 @@ const COOLDOWN_DEFAULT_MS = 5_000, COOLDOWN_MAX_MS = 60_000, RECOVER_AFTER = 16,
 export class SequentialFallback extends Error { constructor() { super("sequential_fallback"); } }
 
 async function readInto(local: LocalFile, start: bigint, end: bigint, sink: (bytes: Uint8Array) => void, signal?: AbortSignal): Promise<void> {
+  const block = BigInt(readBlockFor(local));
   for (let offset = start; offset < end;) {
     if (signal?.aborted) throw signal.reason ?? Error("interrupted");
-    const bytes = await local.read(offset, Number(end - offset < READ ? end - offset : READ));
+    const bytes = await local.read(offset, Number(end - offset < block ? end - offset : block));
     if (!bytes.byteLength) throw new DownloadError("truncated_content");
     sink(bytes); offset += BigInt(bytes.byteLength);
   }

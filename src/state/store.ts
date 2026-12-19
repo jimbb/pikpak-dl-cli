@@ -1,7 +1,7 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../errors";
-import { APPLICATION_ID, SCHEMA_VERSION, schema, migrationFrom1, migrationFrom2, migrationFrom3, migrationFrom4, migrationFrom5, migrationFrom7 } from "./schema";
+import { APPLICATION_ID, SCHEMA_VERSION, schema, migrationFrom1, migrationFrom2, migrationFrom3, migrationFrom4, migrationFrom5, migrationFrom7, migrationFrom8 } from "./schema";
 import { migrationBackup } from "./migration-backup";
 import { CHUNK_SIZE, parseRanges, persistedBytes, rangesValid, serializeRanges, type RangeCheckpoint } from "./ranges";
 import { aggregateCounts, assertTransition, canResume, type Counts, type FileState, type Pause, type PauseReason } from "./model";
@@ -87,6 +87,7 @@ export class Store {
             if (version <= 5n) this.db.exec(migrationFrom5);
             if (version <= 6n) this.repairShareTargets();
             if (version <= 7n) this.db.exec(migrationFrom7);
+            if (version <= 8n) this.db.exec(migrationFrom8);
             this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
           })();
         } else if (version !== BigInt(SCHEMA_VERSION)) throw new AppError("state_unavailable");
@@ -811,11 +812,33 @@ export class Store {
     }
     return { ...aggregateCounts(counts, share.scanStatus, share.cancelled), reason: share.lastError };
   }
-  // 界面只读视图：仅含 SELECT，只读连接也可调用。
+  // 界面只读视图：仅含 SELECT，只读连接也可调用。单次按分享分组汇总，避免 N+1 次 summary 查询。
   shareViews(accountId: string): ShareView[] {
-    return this.all<ShareRow & { title: string | null; paused: bigint }>(`SELECT ${shareColumns}, title, paused FROM shares WHERE account_id=? ORDER BY created_at,id`, accountId)
-      .map(row => ({ id: row.id, title: row.title, outputRoot: row.outputRoot, scanStatus: row.scanStatus, cancelled: row.cancelled === 1n,
-        lastError: row.lastError, summary: this.summary(accountId, row.id), paused: row.paused === 1n }));
+    const shares = this.all<ShareRow & { title: string | null; paused: bigint }>(`SELECT ${shareColumns}, title, paused FROM shares WHERE account_id=? ORDER BY created_at,id`, accountId);
+    const groups = new Map<string, Array<{ state: FileState; cancelled: bigint; count: bigint }>>();
+    for (const row of this.all<{ shareId: string; state: FileState; cancelled: bigint; count: bigint }>(
+      "SELECT share_id AS shareId,state,cancelled,count(*) AS count FROM files WHERE account_id=? GROUP BY share_id,state,cancelled", accountId)) {
+      let list = groups.get(row.shareId);
+      if (!list) { list = []; groups.set(row.shareId, list); }
+      list.push(row);
+    }
+    return shares.map(row => {
+      const cancelled = row.cancelled === 1n;
+      const counts: Counts = { total: 0, completed: 0, cancelled: 0, failed: 0, waiting: 0, active: 0 };
+      for (const group of groups.get(row.id) ?? []) {
+        if (group.count > BigInt(Number.MAX_SAFE_INTEGER)) throw new AppError("state_unavailable");
+        const count = Number(group.count); counts.total += count;
+        if (group.state === "completed") counts.completed += count;
+        else if (cancelled || group.cancelled === 1n) counts.cancelled += count;
+        else if (["failed", "needs_attention"].includes(group.state)) counts.failed += count;
+        else if (["waiting_space", "retry_wait", "reconciling"].includes(group.state)) counts.waiting += count;
+        else counts.active += count;
+      }
+      return {
+        id: row.id, title: row.title, outputRoot: row.outputRoot, scanStatus: row.scanStatus, cancelled,
+        lastError: row.lastError, summary: { ...aggregateCounts(counts, row.scanStatus, cancelled), reason: row.lastError }, paused: row.paused === 1n,
+      };
+    });
   }
   private toFileView(row: FileRow & { checkpoint: string; rangesJson: string | null; paused: bigint }, copyState: CopyRecord["state"] | null): FileView {
     const file = fileValue(row), prefix = BigInt(row.checkpoint);

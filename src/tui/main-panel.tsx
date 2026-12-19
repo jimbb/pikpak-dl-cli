@@ -4,7 +4,7 @@ import type { Theme, Tone } from "./theme";
 import type { TuiSnapshot } from "./controller";
 import { formatBytes, formatDuration, formatSpeed, truncateMiddle } from "./format";
 import { explain, locationMark, needsPassCode, shareLocation, shareScanning, type ListRow, type Location, type Row, type ShareCounts } from "./view-model";
-import { Banners, Bar, Header, Keys, Rule, SPINNER, bannerLines, boxHighlight, creditLabel, textHighlight, useSpinner } from "./parts";
+import { Banners, Bar, Header, Keys, Rule, SpinnerGlyph, bannerLines, boxHighlight, creditLabel, textHighlight } from "./parts";
 import { t } from "../i18n";
 import { scanBlockingPauses } from "../state/model";
 
@@ -30,13 +30,13 @@ function LocationMark({ location, theme, selected }: { location: Location; theme
 
 // 选中行的全部文字都改用选中调色板，保证在选中背景上可读。
 // failure：扫描失败的原因；passCode：可以按 Enter 补填提取码（fix-share-pass-code-waiting 决策 3）。
-function CountsText({ counts, theme, scanning, failure, passCode, cancelled, paused, selected, frame }: { counts: ShareCounts; theme: Theme; scanning: boolean; failure: string | null; passCode: boolean;
-  cancelled: boolean; paused: boolean; selected: boolean; frame: number | null }) {
+function CountsText({ counts, theme, scanning, failure, passCode, cancelled, paused, selected, animate }: { counts: ShareCounts; theme: Theme; scanning: boolean; failure: string | null; passCode: boolean;
+  cancelled: boolean; paused: boolean; selected: boolean; animate: boolean }) {
   const paint = (tone: Tone) => theme.paint(tone, selected);
   const part = (value: number, text: string, tone: Tone) => value > 0 ? <Text {...paint(tone)}> · {value} {text}</Text> : null;
   const text = t().main, label = text.counts;
   const failed = failure !== null && <Text><Text {...paint("error")}>{counts.total ? " · " : "  "}✗ {failure}</Text>{passCode && <Text {...paint("key")}> · {text.enterPassCode}</Text>}</Text>;
-  if (scanning && counts.total === 0) return <Text {...paint("scan")}>  {frame === null ? "" : `${SPINNER[frame]} `}{text.scanning}</Text>;
+  if (scanning && counts.total === 0) return <Text {...paint("scan")}>  {animate && <SpinnerGlyph suffix=" " />}{text.scanning}</Text>;
   if (failed && counts.total === 0) return failed;
   return (
     <Text>
@@ -82,8 +82,8 @@ function FileStatus({ row, snapshot, theme, selected }: { row: Extract<Row, { ki
   return <Text {...paint(row.look.tone)} wrap="truncate-end">{row.look.label}</Text>;
 }
 
-// frame 不为 null 时，正在执行的文件与扫描中的分享显示动态图标。
-export function RowLine({ row, selected, snapshot, theme, columns, frame = null }: { row: ListRow; selected: boolean; snapshot: TuiSnapshot; theme: Theme; columns: number; frame?: number | null }) {
+// animate 为 true 时，正在执行的文件与扫描中的分享由叶子组件独立订阅 120 ms 旋转帧，避免整屏重绘。
+export function RowLine({ row, selected, snapshot, theme, columns, animate = false }: { row: ListRow; selected: boolean; snapshot: TuiSnapshot; theme: Theme; columns: number; animate?: boolean }) {
   if (row.kind === "group") {
     // 分组行：青色粗线夹住的本地下载目录，后接分享数；分享行比它缩进一级。路径过长时从中间省略。
     return (
@@ -101,7 +101,7 @@ export function RowLine({ row, selected, snapshot, theme, columns, frame = null 
             <Text {...theme.paint("muted", selected)}>{row.expanded ? "  ▼ " : "  ▶ "}</Text>
             <LocationMark location={shareLocation(row.counts)} theme={theme} selected={selected} />
             <Text {...theme.paint("strong", selected)} bold {...textHighlight(theme.selection, selected)}>{t().quote(row.share.title ?? row.share.id)}</Text>
-            <CountsText counts={row.counts} theme={theme} scanning={shareScanning(row.share)} cancelled={row.share.cancelled} paused={row.share.paused} selected={selected} frame={frame}
+            <CountsText counts={row.counts} theme={theme} scanning={shareScanning(row.share)} cancelled={row.share.cancelled} paused={row.share.paused} selected={selected} animate={animate}
               failure={row.share.scanStatus === "failed" && !row.share.cancelled ? explain(row.share.lastError ?? "scan_failed").reason : null} passCode={needsPassCode(row.share)} />
           </Text>
         </Box>
@@ -114,7 +114,7 @@ export function RowLine({ row, selected, snapshot, theme, columns, frame = null 
     <Box {...boxHighlight(theme.selection, selected)}>
       {/* 定宽列不收缩：状态说明再长也只在自己的列内截断，缩进与名称不会被挤成两行。 */}
       <Box flexShrink={0}><Text {...theme.paint("key", selected)} bold>{selected ? "    > " : "      "}</Text></Box>
-      <Box width={3} flexShrink={0}><Text {...theme.paint(row.look.tone, selected)}>{row.look.active && frame !== null ? SPINNER[frame] : row.look.icon}</Text></Box>
+      <Box width={3} flexShrink={0}><Text {...theme.paint(row.look.tone, selected)}>{row.look.active && animate ? <SpinnerGlyph /> : row.look.icon}</Text></Box>
       <Box flexShrink={0}><LocationMark location={row.location} theme={theme} selected={selected} /></Box>
       <Box width={nameWidth} marginRight={1} flexShrink={0}><Text {...theme.paint("text", selected)} bold={selected} {...textHighlight(theme.selection, selected)}>{truncateMiddle(row.path, nameWidth)}</Text></Box>
       <Box width={8} marginRight={1} flexShrink={0}><Text {...theme.paint("muted", selected)}>{formatBytes(row.file.size)}</Text></Box>
@@ -137,7 +137,6 @@ export function MainPanel({ snapshot, rows, selected, offset, size, theme, overl
   const scanning = !snapshot.stopping && !(snapshot.systemPause && scanBlockingPauses.includes(snapshot.systemPause.reason));
   const moving = (row: ListRow) => row.kind === "file" ? working && !!row.look.active : row.kind === "share" && scanning && shareScanning(row.share) && row.counts.total === 0;
   const visible = rows.slice(offset, offset + listHeight);
-  const frame = useSpinner(visible.some(moving));
   return (
     <Box flexDirection="column" height={size.rows} paddingX={1}>
       <Header snapshot={snapshot} theme={theme} width={width} />
@@ -147,7 +146,7 @@ export function MainPanel({ snapshot, rows, selected, offset, size, theme, overl
         {rows.length === 0
           ? <Text {...theme.paint("muted")}>{t().main.empty}</Text>
           : visible.map((row, index) =>
-            <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} frame={moving(row) ? frame : null} />)}
+            <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(row)} />)}
       </Box>
       {overlay}
       <Rule width={width} theme={theme} {...logHint && !snapshot.stopping ? { label: [{ text: "l", tone: "key" }, { text: ` ${t().keys.log(logExpanded)}`, tone: "muted" }] } : {}} />

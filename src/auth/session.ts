@@ -24,6 +24,8 @@ const keys = (session: Session | null): string[] => session ? [session.accessKey
 export class SessionManager {
   private flight: Promise<{ accountId: string; token: string; renewed: boolean }> | null = null;
   private blocked = false;
+  // 进程内缓存已验证且未过期的访问令牌，避免每次接口调用重复访问系统凭据存储（尤其是 Windows PowerShell 凭据桥）。
+  private cachedAccess: { accountId: string; token: string; expiresAt: number } | null = null;
   constructor(private readonly secrets: SecretStore, private readonly http: Transport = transport,
     private readonly onFailure: (accountId: string) => void = () => {}, private readonly now = Date.now) {}
 
@@ -90,12 +92,13 @@ export class SessionManager {
     await this.secrets.set("session.pending", JSON.stringify(pending));
     await this.secrets.set("session.current", JSON.stringify(candidate));
     await this.cleanup(pending);
+    this.cachedAccess = { accountId, token: tokens.accessToken, expiresAt: candidate.expiresAt };
   }
   async accept(tokens: Tokens, client: Client): Promise<string> {
     const accountId = await identity(tokens.accessToken, this.http);
     await quotaReadable(tokens.accessToken, this.http);
     try { await this.save(tokens, accountId, client); }
-    catch (error) { this.blocked = true; this.onFailure(accountId); throw error; }
+    catch (error) { this.cachedAccess = null; this.blocked = true; this.onFailure(accountId); throw error; }
     this.blocked = false;
     return accountId;
   }
@@ -107,7 +110,11 @@ export class SessionManager {
       if (!session) throw new AppError("login_required");
       if (session.accountId !== expected) throw new AppError("account_mismatch");
       const access = await this.secrets.get(session.accessKey);
-      if (!force && access && session.expiresAt > this.now() + 60_000) return { accountId: expected, token: access, renewed: false };
+      if (!force && access && session.expiresAt > this.now() + 60_000) {
+        this.cachedAccess = { accountId: expected, token: access, expiresAt: session.expiresAt };
+        return { accountId: expected, token: access, renewed: false };
+      }
+      this.cachedAccess = null;
       const refreshValue = session.refreshKey ? await this.secrets.get(session.refreshKey) : null;
       if (!refreshValue) throw new AppError("login_required");
       const client = await this.client();
@@ -116,9 +123,12 @@ export class SessionManager {
       if (await identity(renewed.accessToken, this.http) !== expected) throw new AppError("account_mismatch");
       await this.save(renewed, expected, client, refreshValue, session.scopes);
       return { accountId: expected, token: renewed.accessToken, renewed: true };
-    } catch (error) { this.blocked = true; this.onFailure(expected); throw error; }
+    } catch (error) { this.cachedAccess = null; this.blocked = true; this.onFailure(expected); throw error; }
   }
   async access(expected: string, force = false): Promise<string> {
+    if (!force && !this.blocked && !this.flight && this.cachedAccess && this.cachedAccess.accountId === expected && this.cachedAccess.expiresAt > this.now() + 60_000) {
+      return this.cachedAccess.token;
+    }
     if (!this.flight) this.flight = this.obtain(expected, force).finally(() => { this.flight = null; });
     const result = await this.flight;
     if (result.accountId !== expected) throw new AppError("account_mismatch");
@@ -145,6 +155,7 @@ export class SessionManager {
     return result;
   }
   async logout(): Promise<void> {
+    this.cachedAccess = null;
     this.blocked = true;
     // 写命令持有队列锁；本实例仍在刷新时，先让刷新结束再移除其所有代次。
     await this.flight?.catch(() => {});

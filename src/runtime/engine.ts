@@ -365,11 +365,12 @@ export class Engine {
       } finally { if (!response.body?.locked) await response.body?.cancel().catch(() => {}); }
     } catch { /* 只读验证尚未通过，保留暂停，不转存或清理。 */ }
   }
-  async reconcile(signal: AbortSignal): Promise<void> {
+  async reconcile(signal: AbortSignal, beforeItem?: () => Promise<void>): Promise<void> {
     const unresolved = this.store.unresolved(this.drive.accountId);
     if (unresolved.length) this.log("INFO", "reconcile.start", { pending: unresolved.length });
     for (const item of unresolved) {
-      if (signal.aborted || this.blocked) return;
+      if (beforeItem) await beforeItem();
+      if (signal.aborted || this.blocked || this.store.paused(this.drive.accountId)) return;
       const operation = this.store.operation(this.drive.accountId, item.id), file = this.store.file(this.drive.accountId, item.fileId);
       if (operation.kind !== "publish" && this.store.rateLimited(this.drive.accountId)) continue;
       const startedAt = Date.now();
@@ -584,8 +585,10 @@ export class Engine {
         }
         if (!copy && file.size > (await this.drive.quota(signal)).limit) { this.store.fileError(account, file.id, "file_exceeds_cloud_capacity"); return true; }
         workspace = await this.prepareLocal(file);
-        const remaining = await remainingBytes(this.store, account, file, workspace, signal);
-        if (await workspace.freeBytes() < remaining + 1048576n) { this.pause("local_space", file.id); return false; }
+        const free = await workspace.freeBytes();
+        // 可用磁盘空间已足以容纳整份文件与余量时跳过预检前缀读回，由随后的 download() 单次核对，避免重复校验已下载前缀。
+        const remaining = free >= file.size + 1048576n ? file.size : await remainingBytes(this.store, account, file, workspace, signal);
+        if (free < remaining + 1048576n) { this.pause("local_space", file.id); return false; }
         if (!copy) {
           this.event({ type: "saving", id: file.id });
           const target = file;

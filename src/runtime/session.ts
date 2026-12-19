@@ -99,7 +99,7 @@ export class RuntimeSession {
     try {
       await this.engine.resumeLocalPause(combined);
       await this.engine.resumeTrafficPause(combined);
-      if (!this.store.paused(this.accountId)) await this.engine.reconcile(combined);
+      if (!this.store.paused(this.accountId)) await this.engine.reconcile(combined, () => this.drain());
       // 启动核对之后才开始预先转存：结果未知的转存先由核对处理。
       presaving = this.presaveLoop(combined);
       while (!combined.aborted) {

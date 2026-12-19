@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { resolve } from "node:path";
 import { AppError } from "../errors";
 import type { Store } from "../state/store";
-import { systemSecrets } from "../auth/secrets";
+import { cachedShareSecrets, systemSecrets } from "../auth/secrets";
 import { SessionManager } from "../auth/session";
 import { PikpakClient } from "../pikpak/client";
 import { Drive } from "../pikpak/drive";
@@ -93,7 +93,7 @@ export async function prepareRuntime(store: Store, accountId: string, root: stri
     logger.log("ERROR", "runtime.output_check_failed", describeErrorForLog(error));
     throw new AppError("output_unavailable");
   }
-  const secrets = systemSecrets();
+  const secrets = cachedShareSecrets(systemSecrets());
   if (!await secrets.get("session.current")) throw new AppError("login_required");
   const manager = new SessionManager(secrets, undefined, account => { store.ensureAccount(account); store.pause(account, "authentication"); });
   if (!store.rateLimited(accountId)) {

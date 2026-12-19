@@ -1,5 +1,5 @@
 import { Box, Text } from "ink";
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useSyncExternalStore, type ReactNode } from "react";
 import type { Highlight, Theme, Tone } from "./theme";
 import type { TuiSnapshot } from "./controller";
 import { displayWidth, formatBytes, formatSpeed } from "./format";
@@ -12,15 +12,32 @@ export const boxHighlight = (highlight: Highlight, on: boolean) => on && "backgr
 export const textHighlight = (highlight: Highlight, on: boolean) => !on ? {} : "inverse" in highlight ? { inverse: true } : highlight.color ? { color: highlight.color } : {};
 
 export const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-// 有正在执行的项目时每 120 ms 换一帧，否则不启动计时器。
+// 共享 120 ms 帧源：无订阅者时不启动计时器；叶子组件单独订阅，避免旋转帧切换触发整个主面板与标题栏重绘。
+let spinnerFrame = 0;
+let spinnerTimer: ReturnType<typeof setInterval> | null = null;
+const spinnerListeners = new Set<() => void>();
+const subscribeSpinner = (listener: () => void) => {
+  spinnerListeners.add(listener);
+  if (!spinnerTimer) {
+    spinnerTimer = setInterval(() => {
+      spinnerFrame = (spinnerFrame + 1) % SPINNER.length;
+      for (const notify of spinnerListeners) notify();
+    }, 120);
+  }
+  return () => {
+    spinnerListeners.delete(listener);
+    if (spinnerListeners.size === 0 && spinnerTimer) { clearInterval(spinnerTimer); spinnerTimer = null; spinnerFrame = 0; }
+  };
+};
+const noopSubscribe = () => () => {};
+const currentSpinnerFrame = () => spinnerFrame;
 export function useSpinner(enabled: boolean): number | null {
-  const [frame, setFrame] = useState(0);
-  useEffect(() => {
-    if (!enabled) return;
-    const timer = setInterval(() => setFrame(value => (value + 1) % SPINNER.length), 120);
-    return () => clearInterval(timer);
-  }, [enabled]);
+  const frame = useSyncExternalStore(enabled ? subscribeSpinner : noopSubscribe, currentSpinnerFrame);
   return enabled ? frame : null;
+}
+export function SpinnerGlyph({ suffix = "" }: { suffix?: string }) {
+  const frame = useSyncExternalStore(subscribeSpinner, currentSpinnerFrame);
+  return <>{SPINNER[frame]}{suffix}</>;
 }
 
 export type Segment = { text: string; tone: Tone };
@@ -61,8 +78,15 @@ const ITEM_GAP = 3;
 const DELIVERING = new Set(["downloading", "verifying", "publishing"]);
 export function delivering(snapshot: TuiSnapshot): { count: number; rate: number } {
   if (snapshot.activeFiles.effective <= 1 || snapshot.userPaused || snapshot.systemPause) return { count: 0, rate: 0 };
-  const files = Object.values(snapshot.files).flat().filter(file => !file.cancelled && DELIVERING.has(file.state));
-  return { count: files.length, rate: files.reduce((sum, file) => sum + (snapshot.progress[file.id]?.rate ?? 0), 0) };
+  let count = 0, rate = 0;
+  for (const list of Object.values(snapshot.files)) {
+    for (const file of list) {
+      if (file.cancelled || !DELIVERING.has(file.state)) continue;
+      count++;
+      rate += snapshot.progress[file.id]?.rate ?? 0;
+    }
+  }
+  return { count, rate };
 }
 
 // 状态项按显示顺序排列；optional 越大越先省略：本地剩余、云盘、合计速度、在途文件数，登录与剪贴板始终保留。
@@ -85,7 +109,7 @@ export function headerItems(snapshot: TuiSnapshot, available: number): Segment[]
 }
 
 // 左侧程序名与版本，右侧状态项，右端与分隔线对齐。
-export function Header({ snapshot, theme, width }: { snapshot: TuiSnapshot; theme: Theme; width: number }) {
+export const Header = memo(function Header({ snapshot, theme, width }: { snapshot: TuiSnapshot; theme: Theme; width: number }) {
   const version = `  v${about.version}`;
   const left = displayWidth(` ${about.name} `) + displayWidth(version);
   const items = headerItems(snapshot, width - left - 2);
@@ -97,7 +121,7 @@ export function Header({ snapshot, theme, width }: { snapshot: TuiSnapshot; them
       </Text>
     </Box>
   );
-}
+});
 
 // 用户暂停与系统暂停分别显示：继续只解除用户暂停。
 export function Banners({ snapshot, theme }: { snapshot: TuiSnapshot; theme: Theme }) {

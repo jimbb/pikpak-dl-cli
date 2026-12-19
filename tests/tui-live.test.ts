@@ -218,3 +218,22 @@ test("进度事件复用已缓存的任务库视图且不重查 SQLite；节流�
     expect(after.progress[f.file.id]?.bytes).toBe(200n);
   } finally { await f.close(); }
 });
+
+test("已完成文件存在性巡检周期可与本地剩余空间周期解耦", async () => {
+  let statCalls = 0;
+  const f = await fixture({ localMs: 40, presenceMs: 60_000, flushMs: 0, exists: async () => { statCalls++; return true; } });
+  try {
+    const target = join(f.root, "episode01.mkv"); await writeFile(target, "x");
+    f.store.allocateDelivery("account", f.file.id, join(f.root, "episode01.part"), target);
+    f.store.bindTemporary("account", f.file.id, { volume: "volume", file: "identity" });
+    for (const state of ["ready", "downloading", "verifying"] as const) f.store.transition("account", f.file.id, state);
+    f.store.planPublication("account", f.file.id, { parent: "p", name: "episode01.mkv", tempParent: "t", tempName: "episode01.part", baseName: "episode01.mkv" }, target, "a".repeat(64));
+    f.store.completePublication("account", f.file.id, { volume: "volume", file: "identity" }, "a".repeat(64));
+    f.live.start(); await Bun.sleep(180);
+    // localFree 每 40 ms 刷新多次，而存在性巡检只在启动时执行 1 次。
+    expect(f.counts.local).toBeGreaterThanOrEqual(3);
+    expect(statCalls).toBe(1);
+    f.emit({ type: "completed", id: f.file.id }); await Bun.sleep(20);
+    expect(statCalls).toBe(2);
+  } finally { await f.close(); }
+});

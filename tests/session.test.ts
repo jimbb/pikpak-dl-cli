@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../src/auth/session";
+import { cachedShareSecrets } from "../src/auth/secrets";
 import type { SecretStore } from "../src/platform/types";
 import type { Client, Transport } from "../src/pikpak/protocol";
 import { PikpakClient } from "../src/pikpak/client";
@@ -134,4 +135,44 @@ test("账号不匹配阻止写入，权限拒绝暂停且不盲目重发写请�
     await expect(permitted.request("account", "/drive/v1/files:batchDelete", { method: "POST" })).rejects.toThrow();
     expect(g.stats.writes).toBe(1);
   } finally { store.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("有效访问令牌与不可变分享凭据在内存中复用，强制刷新、登出与删除时清除缓存", async () => {
+  let getCalls = 0;
+  const f = await setup(3600);
+  const origGet = f.secrets.get.bind(f.secrets);
+  f.secrets.get = async (key: string) => { getCalls++; return origGet(key); };
+  // accept 已缓存未过期访问令牌，连续读取不重复访问凭据库。
+  for (let i = 0; i < 5; i++) expect(await f.manager.access("account")).toBe("old-access");
+  expect(getCalls).toBe(0);
+  // 强制刷新绕过缓存并更新缓存为新令牌。
+  expect(await f.manager.access("account", true)).toBe("new-access");
+  const readsAfterRefresh = getCalls;
+  expect(await f.manager.access("account")).toBe("new-access");
+  expect(getCalls).toBe(readsAfterRefresh);
+  // 登出立即清空缓存。
+  await f.manager.logout();
+  await rejection(f.manager.access("account"));
+
+  // cachedShareSecrets 仅缓存 share.<uuid>，不缓存 session.*，删除时清除缓存。
+  let innerReads = 0;
+  const backing = new Map<string, string>();
+  const raw = {
+    get: async (k: string) => { innerReads++; return backing.get(k) ?? null; },
+    set: async (k: string, v: string) => { backing.set(k, v); },
+    delete: async (k: string) => { backing.delete(k); },
+  };
+  const cached = cachedShareSecrets(raw);
+  const shareRef = "share.01234567-89ab-cdef-0123-456789abcdef";
+  await cached.set(shareRef, "{\"passCode\":\"abc\"}");
+  await cached.set("session.current", "v1");
+  expect(await cached.get(shareRef)).toBe("{\"passCode\":\"abc\"}");
+  expect(await cached.get(shareRef)).toBe("{\"passCode\":\"abc\"}");
+  expect(innerReads).toBe(0);
+  expect(await cached.get("session.current")).toBe("v1");
+  expect(await cached.get("session.current")).toBe("v1");
+  expect(innerReads).toBe(2);
+  await cached.delete(shareRef);
+  expect(await cached.get(shareRef)).toBe(null);
+  expect(innerReads).toBe(3);
 });

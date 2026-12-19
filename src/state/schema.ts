@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 export const APPLICATION_ID = 0x504b444c;
 const scanProgressSchema = `
 CREATE TABLE scan_directories(scan_id TEXT NOT NULL REFERENCES scans(id), remote_id TEXT NOT NULL, path_json TEXT NOT NULL,
@@ -58,6 +58,15 @@ WHEN NEW.state='completed' AND NOT EXISTS(SELECT 1 FROM deliveries WHERE file_id
  AND (sha256 IS NOT NULL OR verification='size') AND file_identity IS NOT NULL AND file_volume IS NOT NULL AND verification IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'delivery-required'); END;
 `;
+// 版本 9：为副本引用、操作记录、副本来源、文件状态与扫描文件关联补齐热点索引，消除大列表下的全表扫描。
+const hotIndexes = `
+CREATE INDEX IF NOT EXISTS copy_references_file ON copy_references(file_id);
+CREATE INDEX IF NOT EXISTS operations_file_kind_status ON operations(file_id,kind,status);
+CREATE INDEX IF NOT EXISTS copies_operation ON copies(operation_id);
+CREATE INDEX IF NOT EXISTS files_account_share_state ON files(account_id,share_id,state);
+CREATE INDEX IF NOT EXISTS scan_files_file ON scan_files(file_id);
+`;
+export const migrationFrom8 = hotIndexes;
 export const schema = `
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 INSERT INTO metadata VALUES('backup_review_required', '0');
@@ -128,6 +137,7 @@ CREATE TABLE pauses(
   file_id TEXT, FOREIGN KEY(file_id,account_id) REFERENCES files(id,account_id)
 ) STRICT;
 ${localPathSchema}
+${hotIndexes}
 CREATE TRIGGER completed_is_final BEFORE UPDATE OF state ON files
 WHEN OLD.state='completed' AND NEW.state<>'completed' BEGIN SELECT RAISE(ABORT,'completed-is-final'); END;
 CREATE TRIGGER completion_requires_delivery BEFORE UPDATE OF state ON files

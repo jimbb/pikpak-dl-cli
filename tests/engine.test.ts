@@ -640,4 +640,75 @@ test.if(nativeFiles)("启动核对完成发布时发出进度与 completed 事�
   } finally { await f.close(); }
 });
 
+test.if(nativeFiles)("启动核对在每个待核对项前调用回调以便消费排队命令；空间充裕时续传不重复读回前缀", async () => {
+  const signal = new AbortController().signal;
+  // 1) reconcile 项间回调：2 个待核对项应在每项之前触发 beforeItem。
+  const f = await fixture(2);
+  try {
+    await f.engine.scan(signal);
+    const [f1, f2] = f.store.files("account");
+    f.store.beginOperation("account", f1!.id, "restore", { sent: false });
+    f.store.beginOperation("account", f2!.id, "restore", { sent: false });
+    let drained = 0;
+    await f.engine.reconcile(signal, async () => { drained++; });
+    expect(drained).toBe(2);
+    expect(f.store.unresolved("account")).toEqual([]);
+  } finally { await f.close(); }
+
+  // 2) 磁盘剩余空间充裕时续传只读回一次前缀（跳过预检 remainingBytes 的重复哈希）。
+  const size = 64 * 1024, half = 32 * 1024;
+  const g = await fixture(1, [size]);
+  g.state.limit = 10n ** 9n;
+  const base = localFiles();
+  let totalBytesRead = 0n;
+  const wrapCount = (dir: Awaited<ReturnType<LocalFileSystem["root"]>>): Awaited<ReturnType<LocalFileSystem["root"]>> & { inner: typeof dir } => ({
+    inner: dir,
+    identity: () => dir.identity(),
+    freeBytes: async () => 10n * 1024n * 1024n * 1024n,
+    child: async (name, create) => wrapCount(await dir.child(name, create)),
+    file: async (name, create, readOnly) => {
+      const handle = await dir.file(name, create, readOnly);
+      return {
+        info: () => handle.info(),
+        read: async (pos, len) => {
+          const buf = await handle.read(pos, len);
+          totalBytesRead += BigInt(buf.byteLength);
+          return buf;
+        },
+        write: (pos, data) => handle.write(pos, data),
+        truncate: s => handle.truncate(s), sync: () => handle.sync(), close: () => handle.close(),
+      };
+    },
+    publish: (name, target, targetName) => dir.publish(name, (target as { inner?: typeof dir }).inner ?? target, targetName),
+    removeFile: (name, expected) => dir.removeFile(name, expected),
+    sync: () => dir.sync(),
+    close: () => dir.close(),
+  });
+  const fs: LocalFileSystem = { root: async path => wrapCount(await base.root(path)), close: async () => {} };
+  const engine = new Engine(g.store, g.secrets, new Drive(g.api, "account"), fs, () => {}, g.fetch, async () => {});
+  try {
+    await engine.scan(signal);
+    const file = g.store.files("account")[0]!;
+    // 准备已有半个文件的有效检查点（顺序模式），模拟断点续传。
+    const ws = await (await import("../src/download/workspace")).FileWorkspace.open(g.store, "account", g.share.id, fs);
+    try {
+      const temp = await ws.temporary(file);
+      const { ContentHasher } = await import("../src/download/gcid");
+      const firstHalf = g.sources[0]!.bytes.subarray(0, half);
+      await temp.write(0n, firstHalf); await temp.sync(); await temp.close();
+      const h = new ContentHasher(file.size); h.update(firstHalf);
+      g.store.transition("account", file.id, "ready");
+      g.store.transition("account", file.id, "downloading");
+      g.store.checkpoint("account", file.id, BigInt(half), h.prefixDigest());
+      g.store.transientFailure("account", file.id, "network_failure", 0);
+      g.store.retry("account", file.id);
+    } finally { await ws.close(); }
+    totalBytesRead = 0n;
+    await engine.step(signal);
+    expect(g.store.file("account", file.id).state).toBe("completed");
+    // 顺序路径只会在 download 恢复前缀读一遍（half）+ 完成后整文件读回校验一遍（size），不再多出预检 remainingBytes 的一遍（half）。
+    expect(totalBytesRead).toBe(BigInt(half + size));
+  } finally { await g.close(); }
+});
+
 
