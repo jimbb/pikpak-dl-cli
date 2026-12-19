@@ -13,6 +13,7 @@ import { configuredConnections } from "../download/connections";
 import { configuredActiveFiles } from "../runtime/active-files";
 import { tierCap, type Tier } from "../pikpak/tier";
 import { configuredLanguage } from "../i18n/language";
+import { configuredExistingFiles } from "../download/existing-files";
 import { t } from "../i18n";
 
 export type LiveOptions = {
@@ -170,7 +171,7 @@ export class LiveController implements TuiController {
       userPaused: store.config("queue_paused") === "1", systemPause: store.paused(accountId), progress, events: [...this.events],
       outputRoot: store.config("output_root"), stopping: this.stopping, connections: configuredConnections(store), activeFiles: this.activeFiles(),
       localMissing: this.missing, releasing: new Set(this.options.session.releasing?.() ?? []), account: this.account,
-      language: configuredLanguage(store) };
+      language: configuredLanguage(store), existingFiles: configuredExistingFiles(store) };
   }
   private activeFiles(): TuiSnapshot["activeFiles"] {
     const configured = configuredActiveFiles(this.options.store), tier = this.options.tier?.() ?? "unknown";

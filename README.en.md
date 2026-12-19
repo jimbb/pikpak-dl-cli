@@ -135,6 +135,7 @@ The icon in front of a name shows where the file is now:
 | --- | --- |
 | `↑` `↓` / `←` `→` / `Enter` | Select; collapse or expand a share; view file details; type the pass code for a share waiting for one |
 | `r` | Retry the selected file or share |
+| `R` | Retry all failed, needs-attention and waiting tasks (completed, cancelled and paused items stay unchanged) |
 | `c` | Cancel (asks for confirmation). Local files, saved progress and cloud copies are kept; press `r` later to resume |
 | `p` / `P` | Pause or resume the selected item; pause all, or start all when something is paused. Paused state survives a restart |
 | `x` / `X` | Release the cloud copies of the selected item, or delete a task with no cloud copy (including unsaved unfinished tasks); release the cloud copies of all completed and cancelled tasks (both ask for confirmation) |
@@ -179,6 +180,7 @@ Press `s` to open Settings:
 - **Clipboard watch**: when off, you can only paste with `a`.
 - **Connections**: connections used at once for a single file, 1–8, default 4.
 - **Concurrent files**: 1–5, default 1. Members get up to 5; free accounts only 1.
+- **Existing files**: use ←→ to choose what to do when a same-named local file exists: keep both (default), skip by size, or skip by checksum (size and GCID); different content keeps both.
 - **Language**: use ←→ to switch between System, 简体中文, English and 日本語. The interface switches to the new language right away.
 
 <p align="center">
@@ -204,6 +206,7 @@ When output is redirected or it runs in a script, the full-screen interface does
 .\pikpak-dl-cli-windows-x64.exe config --connections 6
 .\pikpak-dl-cli-windows-x64.exe config --files 3
 .\pikpak-dl-cli-windows-x64.exe config --language en         # Interface language: auto, zh-CN, en, ja
+.\pikpak-dl-cli-windows-x64.exe config --existing skip-checksum  # Existing files: rename, skip-size, skip-checksum
 .\pikpak-dl-cli-windows-x64.exe logout                      # Remove the tokens and keep tasks
 ```
 

@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 export const APPLICATION_ID = 0x504b444c;
 const scanProgressSchema = `
 CREATE TABLE scan_directories(scan_id TEXT NOT NULL REFERENCES scans(id), remote_id TEXT NOT NULL, path_json TEXT NOT NULL,
@@ -50,6 +50,14 @@ DROP TABLE shares;
 ALTER TABLE shares_v6 RENAME TO shares;
 `;
 // 版本 7：修复此前保存的分享链接编码目录 ID（数据修复在 Store.repairShareTargets 中执行，无结构变化）。
+// 版本 8：已存在的同名文件按大小跳过后可完成交付，验证方式为 size 时允许没有本地 SHA-256。
+export const migrationFrom7 = `
+DROP TRIGGER completion_requires_delivery;
+CREATE TRIGGER completion_requires_delivery BEFORE UPDATE OF state ON files
+WHEN NEW.state='completed' AND NOT EXISTS(SELECT 1 FROM deliveries WHERE file_id=NEW.id AND completed_at IS NOT NULL
+ AND (sha256 IS NOT NULL OR verification='size') AND file_identity IS NOT NULL AND file_volume IS NOT NULL AND verification IS NOT NULL)
+BEGIN SELECT RAISE(ABORT,'delivery-required'); END;
+`;
 export const schema = `
 CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 INSERT INTO metadata VALUES('backup_review_required', '0');
@@ -124,6 +132,6 @@ CREATE TRIGGER completed_is_final BEFORE UPDATE OF state ON files
 WHEN OLD.state='completed' AND NEW.state<>'completed' BEGIN SELECT RAISE(ABORT,'completed-is-final'); END;
 CREATE TRIGGER completion_requires_delivery BEFORE UPDATE OF state ON files
 WHEN NEW.state='completed' AND NOT EXISTS(SELECT 1 FROM deliveries WHERE file_id=NEW.id AND completed_at IS NOT NULL
- AND sha256 IS NOT NULL AND file_identity IS NOT NULL AND file_volume IS NOT NULL AND verification IS NOT NULL)
+ AND (sha256 IS NOT NULL OR verification='size') AND file_identity IS NOT NULL AND file_volume IS NOT NULL AND verification IS NOT NULL)
 BEGIN SELECT RAISE(ABORT,'delivery-required'); END;
 `;

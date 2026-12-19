@@ -60,6 +60,20 @@ test("config --connections 校验 1–8 并在 status 中显示；监听占锁�
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 30000);
 
+test("config --existing 校验可选值并保存", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pikpak-cli-test-"));
+  const run = async (...args: string[]) => {
+    const child = Bun.spawn([process.execPath, "src/cli.ts", ...args], { env: chineseEnv({ PIKPAK_DOWNLOADER_STATE_DIR: root }), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    return { output: await new Response(child.stdout).text(), error: await new Response(child.stderr).text(), code: await child.exited };
+  };
+  try {
+    expect((await run("config", "--existing", "skip-checksum")).code).toBe(0);
+    for (const bad of ["", "skip", "overwrite", "SKIP-SIZE"]) expect((await run("config", "--existing", bad)).code).toBe(1);
+    const store = new Store(join(root, "tasks.sqlite"));
+    try { expect(store.config("existing_files")).toBe("skip-checksum"); } finally { store.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 30000);
+
 test("config --files 校验 1–5，status 显示配置值、账号等级与实际生效值", async () => {
   const root = await mkdtemp(join(tmpdir(), "pikpak-cli-test-"));
   const run = async (...args: string[]) => {

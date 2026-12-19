@@ -49,7 +49,11 @@ export function fileLook(file: FileView, options: { userPaused: boolean; sharePa
   // 正在释放云端副本的文件优先显示“释放中”，带动态图标。
   if (options.releasing) return { icon: "♻", tone: "transfer", label: t().looks.releasing, active: true };
   // 已完成但交付的本地文件已不在：行尾没有本地图标，状态写明原因。
-  if (file.state === "completed") return options.missing ? { ...stateLooks.completed, tone: "warning", label: t().looks.completedMissing } : stateLook("completed");
+  if (file.state === "completed") {
+    if (options.missing) return { ...stateLooks.completed, tone: "warning", label: t().looks.completedMissing };
+    if (file.lastError === "existing_skipped") return { icon: "✓", tone: "done", label: t().looks.existingSkipped };
+    return stateLook("completed");
+  }
   if (file.cancelled) return { icon: "⊘", tone: "muted", label: t().looks.cancelled };
   if (file.paused || options.sharePaused) return { icon: "⏸", tone: "warning", label: t().looks.paused };
   if (savedWaiting(file)) return { icon: "·", tone: "cloud", label: t().looks.saved };
@@ -169,6 +173,7 @@ export function describeEvent(event: RuntimeEvent, names: NameLookup): LogLine |
     case "saving": case "presaving": return { icon: "⇡", tone: "transfer", text: text.saving(file(event.id)) };
     case "downloading": return { icon: "↓", tone: "active", text: text.downloading(file(event.id)) };
     case "completed": return { icon: "✓", tone: "done", text: text.completed(file(event.id)) };
+    case "existing_skipped": return { icon: "✓", tone: "done", text: text.existingSkipped(file(event.id)) };
     case "waiting_space": return { icon: "⌛", tone: "warning", text: text.waitingSpace(file(event.id)) };
     case "paused": return { icon: "⏸", tone: "warning", text: text.paused(t().pauses[event.reason as PauseReason]?.reason ?? why()) };
     case "attention": return { icon: "✗", tone: "error", text: text.attention(file(event.id), why()) };
@@ -185,6 +190,7 @@ export function describeEvent(event: RuntimeEvent, names: NameLookup): LogLine |
     case "command": {
       const kind = event.reason;
       if (kind === "retry") return { icon: "↻", tone: "active", text: text.retry(target(event.id)) };
+      if (kind === "retryAll") return { icon: "↻", tone: "active", text: text.retryAll(event.count ?? 0) };
       if (kind === "setPassCode") return { icon: "↻", tone: "active", text: text.passCode(target(event.id)) };
       if (kind === "cancel") return { icon: "⊘", tone: "muted", text: text.cancel(target(event.id)) };
       if (kind === "pauseTask") return { icon: "⏸", tone: "warning", text: text.pauseTask(target(event.id)) };
@@ -199,6 +205,7 @@ export function describeEvent(event: RuntimeEvent, names: NameLookup): LogLine |
       if (kind === "setDownloadConnections") return { icon: "●", tone: "done", text: text.connections };
       if (kind === "setActiveFiles") return { icon: "●", tone: "done", text: text.activeFiles };
       if (kind === "setLanguage") return { icon: "●", tone: "done", text: text.language(LOCALE_NAMES[locale()]) };
+      if (kind === "setExistingFiles") return { icon: "●", tone: "done", text: text.existingFiles(t().settings.existingModes[(event.mode ?? "rename") as keyof Messages["settings"]["existingModes"]] ?? event.mode ?? "") };
       return null;
     }
     case "command_failed": return { icon: "✗", tone: "error", text: text.failed(why()) };

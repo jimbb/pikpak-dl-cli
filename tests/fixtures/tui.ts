@@ -42,6 +42,7 @@ export function mockSnapshot(): TuiSnapshot {
     account: { id: "synthetic-account", name: "演示用户", email: "demo@example.com", scopes: ["account", "files:manage", "share", "cloud_download"],
       membership: { tier: "paid", type: "platinum", expire: Date.parse("2027-01-01T00:00:00Z") } },
     language: "auto",
+    existingFiles: "rename",
   };
 }
 

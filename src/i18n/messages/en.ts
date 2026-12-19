@@ -50,6 +50,8 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
   config --files <1-5>   Set how many files download at once (default 1; free accounts: 1)
   config --language <auto|zh-CN|en|ja>
                          Set the interface language (default auto: follow the system)
+  config --existing <rename|skip-size|skip-checksum>
+                         Set how existing local files are handled (default rename: keep both)
   retry <task ID>        Start a new limited retry cycle
   cancel <task ID>       Stop scheduling and keep resources
 `,
@@ -69,6 +71,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     savedConnections: count => `Saved download connections: ${count}. Takes effect from the next file.`,
     savedOutput: moved => `Saved the default download folder${moved ? `; ${moved} share(s) not yet started now use it` : ""}. Shares already started or completed keep their folder.`,
     savedLanguage: name => `Saved interface language: ${name}.`,
+    savedExistingFiles: mode => `Saved existing-file handling: ${mode}.`,
     cancelled: "Cancelled the unfinished work. Local files, cloud copies and operation records are kept.",
     retried: "Retry scheduled. Completed versions stay unchanged; unknown operations still need to be checked first.",
   },
@@ -142,7 +145,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     discovered: "Queued", ready: "Queued", saving: "Saving to cloud", awaiting_remote: "Waiting for save", downloading: "Downloading", verifying: "Verifying",
     publishing: "Writing to disk", completed: "Completed", waiting_space: "Waiting for cloud space", retry_wait: "Retrying later", failed: "Failed", reconciling: "Checking", needs_attention: "Needs attention",
   },
-  looks: { releasing: "Releasing", completedMissing: "Completed · local file is gone", cancelled: "Cancelled", paused: "Paused", saved: "Saved, waiting to download" },
+  looks: { releasing: "Releasing", completedMissing: "Completed · local file is gone", cancelled: "Cancelled", paused: "Paused", saved: "Saved, waiting to download", existingSkipped: "Already exists, skipped" },
 
   reasons: {
     access_required: { reason: "The share needs a pass code, or the pass code is wrong", advice: "Select the share and press Enter to type the pass code, or copy the complete share text with the link and pass code again." },
@@ -221,6 +224,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     saving: file => `Saving ${file} to the cloud`,
     downloading: file => `Downloading ${file}`,
     completed: file => `${file} verified and completed`,
+    existingSkipped: file => `${file} already exists; skipped`,
     waitingSpace: file => `${file} is waiting for cloud space`,
     paused: reason => `Execution paused: ${reason}`,
     attention: (file, reason) => `${file} needs checking: ${reason}`,
@@ -234,6 +238,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     releaseDenied: (file, reason, code) => `Could not release the cloud copy of ${file}: ${reason}${code ? ` (${code})` : ""}`,
     releaseFailed: (file, reason) => `Releasing the cloud copy of ${file} failed: ${reason}`,
     retry: target => `Retry scheduled for ${target}`,
+    retryAll: count => count ? `Retry scheduled for ${count} failed or waiting task(s)` : "Nothing to retry",
     cancel: target => `Cancelled ${target}`,
     pauseTask: target => `Paused ${target}`,
     resumeTask: target => `Resumed ${target}`,
@@ -250,6 +255,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     connections: "Download connections updated; takes effect from the next file",
     activeFiles: "Concurrent files updated; takes effect when a slot frees up",
     language: name => `Interface language switched to ${name}`,
+    existingFiles: mode => `Existing-file handling: ${mode}`,
     passCode: target => `Pass code updated for ${target}; scanning again`,
     failed: reason => `Operation failed: ${reason}`,
   },
@@ -279,9 +285,9 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
   },
 
   keys: {
-    details: "info", passCode: "code", retry: "retry", cancel: "cancel",
-    pauseAll: (selectedPaused, anyPaused) => selectedPaused ? "resume/all" : anyPaused ? "pause/run all" : "pause/all", releaseAll: "release/all", folder: "dir",
-    paste: "paste", settings: "setup", log: expanded => expanded ? "collapse log" : "expand log", quit: "quit", confirm: "confirm", back: "back", submit: "submit", releaseCopy: "release cloud copy", openFolder: "open folder",
+    details: "info", passCode: "code", retry: "retry", retryAll: "retry/all", cancel: "cancel",
+    pauseAll: (selectedPaused, anyPaused) => selectedPaused ? "resume/all" : anyPaused ? "pause/all" : "pause/all", releaseAll: "release/all", folder: "dir",
+    paste: "paste", settings: "set", log: expanded => expanded ? "collapse log" : "expand log", quit: "quit", confirm: "confirm", back: "back", submit: "submit", releaseCopy: "release cloud copy", openFolder: "open folder",
     save: "save", discard: "discard", select: "select", adjust: "adjust", view: "view", edit: "edit", toggle: "toggle", reauthorize: "authorize again", logout: "sign out", confirmLogout: "sign out",
   },
 
@@ -350,7 +356,9 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
 
   settings: {
     title: "Settings",
-    account: "Account", output: "Download folder", clipboard: "Clipboard watch", connections: "Connections", activeFiles: "Concurrent files", language: "Language", about: "About",
+    account: "Account", output: "Download folder", clipboard: "Clipboard watch", connections: "Connections", activeFiles: "Concurrent files", existingFiles: "Existing files", language: "Language", about: "About",
+    existingModes: { rename: "keep both", "skip-size": "skip by size", "skip-checksum": "skip by checksum" },
+    existingFilesNote: "When a local file with the same name exists: keep both, skip if size matches, or skip only if size and GCID checksum match; different content keeps both",
     accountNote: "Enter: account, membership, quota, permissions; authorize again or sign out",
     outputEditing: "Type or paste a folder, Enter to save, Esc to discard",
     outputNote: "New and not-yet-started shares use it; started or completed shares keep theirs",

@@ -113,6 +113,10 @@ test("任务位置：已完成看本地文件是否仍在，未完成看断点�
   expect(fileLook(done, { userPaused: false, missing: true })).toEqual({ icon: "✓", tone: "warning", label: "已完成 · 本地文件已不在" });
   expect(fileLook(done, { userPaused: false })).toEqual({ icon: "✓", tone: "done", label: "已完成" });
   expect(fileLook(done, { userPaused: false, releasing: true })).toEqual({ icon: "♻", tone: "transfer", label: "释放中", active: true });
+  expect(fileLook({ ...done, lastError: "existing_skipped" }, { userPaused: false })).toEqual({ icon: "✓", tone: "done", label: "已存在，跳过" });
+  expect(fileLook({ ...done, lastError: "existing_skipped" }, { userPaused: false, missing: true }).label).toContain("本地文件已不在");
+  expect(describeEvent({ type: "existing_skipped", id: "a" }, { share: () => null, file: () => "a.mkv" })?.text).toBe("a.mkv 已存在，已跳过");
+  expect(describeEvent({ type: "command", reason: "setExistingFiles", mode: "skip-checksum" }, { share: () => null, file: () => null })?.text).toBe("同名文件处理方式：校验相同跳过");
   expect(shareCounts([done, partial], false, false, new Set(), new Set(["a"]))).toMatchObject({ releasing: 1, completed: 1 });
   for (const state of ["retained", "deleting", "protected"] as const) expect(fileLocation({ ...done, copyState: state }).cloud).toBe(true);
   expect(fileLocation({ ...done, copyState: "deleted" }).cloud).toBe(false);

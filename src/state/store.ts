@@ -1,7 +1,7 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { AppError } from "../errors";
-import { APPLICATION_ID, SCHEMA_VERSION, schema, migrationFrom1, migrationFrom2, migrationFrom3, migrationFrom4, migrationFrom5 } from "./schema";
+import { APPLICATION_ID, SCHEMA_VERSION, schema, migrationFrom1, migrationFrom2, migrationFrom3, migrationFrom4, migrationFrom5, migrationFrom7 } from "./schema";
 import { migrationBackup } from "./migration-backup";
 import { CHUNK_SIZE, parseRanges, persistedBytes, rangesValid, serializeRanges, type RangeCheckpoint } from "./ranges";
 import { aggregateCounts, assertTransition, canResume, type Counts, type FileState, type Pause, type PauseReason } from "./model";
@@ -29,7 +29,7 @@ export type ReleaseTarget = { copy: CopyRecord; fileIds: string[]; finished: boo
 export type Delivery = { fileId: string; tempPath: string; targetPath: string; checkpoint: bigint; prefixSha256: string | null;
   publishAttempt: bigint; volume: string | null; identity: string | null; sha256: string | null; verification: string | null; completedAt: bigint | null;
   ranges: RangeCheckpoint | null };
-export type ConfigKey = "active_account" | "output_root" | "queue_paused" | "clipboard_watch" | "download_connections" | "max_active_files" | "account_tier" | "language";
+export type ConfigKey = "active_account" | "output_root" | "queue_paused" | "clipboard_watch" | "download_connections" | "max_active_files" | "account_tier" | "language" | "existing_files";
 export type ShareSummary = ReturnType<typeof aggregateCounts> & { reason: string | null };
 export type ShareView = { id: string; title: string | null; outputRoot: string; scanStatus: Share["scanStatus"]; cancelled: boolean;
   lastError: string | null; summary: ShareSummary; paused: boolean };
@@ -84,6 +84,7 @@ export class Store {
             if (version <= 4n) this.db.exec(migrationFrom4);
             if (version <= 5n) this.db.exec(migrationFrom5);
             if (version <= 6n) this.repairShareTargets();
+            if (version <= 7n) this.db.exec(migrationFrom7);
             this.db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
           })();
         } else if (version !== BigInt(SCHEMA_VERSION)) throw new AppError("state_unavailable");
@@ -644,6 +645,17 @@ export class Store {
       this.run("UPDATE files SET state='publishing' WHERE id=?", fileId);
     });
   }
+  // 已有同名文件经比较确认一致后直接视为交付完成：不下载、不覆盖，记录实际文件身份与验证方式。
+  completeExisting(accountId: string, fileId: string, identity: FileIdentity, digest: { sha256: string | null; verification: "size" | "gcid+sha256" }): void {
+    this.transaction(() => {
+      const file = this.file(accountId, fileId), delivery = this.delivery(accountId, fileId);
+      if (!delivery || file.state === "completed" || file.cancelled) throw new AppError("invalid_transition");
+      if (digest.verification === "gcid+sha256" && (!digest.sha256 || !/^[a-f0-9]{64}$/.test(digest.sha256))) throw new AppError("invalid_input");
+      this.run("UPDATE deliveries SET temp_path=target_path,file_volume=?,file_identity=?,sha256=?,verification=?,completed_at=? WHERE file_id=?",
+        identity.volume, identity.file, digest.sha256, digest.verification, timestamp(), fileId);
+      this.run("UPDATE files SET state='completed',last_error='existing_skipped',retries=0,retry_at=NULL WHERE id=?", fileId);
+    });
+  }
   completePublication(accountId: string, fileId: string, identity: FileIdentity, sha256: string): void {
     this.transaction(() => {
       const file = this.file(accountId, fileId); const delivery = this.delivery(accountId, fileId);
@@ -721,6 +733,34 @@ export class Store {
         // 显式重试允许重新尝试并行下载（服务端行为可能已经变化）；自动重试保留顺序模式标记。
         if (this.delivery(accountId, file.id)?.ranges?.mode === "sequential") this.run("UPDATE deliveries SET ranges_json=NULL WHERE file_id=?", file.id);
       }
+    });
+  }
+  // 全部重试：重新扫描扫描失败的分享，并把所有未完成、非取消、非暂停的失败/等待文件改回可执行状态并清空重试次数。
+  retryAll(accountId: string): number {
+    return this.transaction(() => {
+      let count = 0;
+      const shares = this.all<{ id: string; cancelled: bigint; paused: bigint; scanStatus: Share["scanStatus"]; requestedRevision: bigint; attemptedRevision: bigint }>(
+        "SELECT id,cancelled,paused,scan_status AS scanStatus,requested_revision AS requestedRevision,attempted_revision AS attemptedRevision FROM shares WHERE account_id=?", accountId);
+      const byId = new Map(shares.map(share => [share.id, share]));
+      for (const share of shares) {
+        if (share.cancelled === 1n || share.paused === 1n) continue;
+        if (share.scanStatus === "failed" && share.requestedRevision === share.attemptedRevision) {
+          this.run("UPDATE shares SET requested_revision=requested_revision+1,scan_status='pending',last_error=NULL WHERE id=?", share.id);
+          count++;
+        }
+      }
+      const files = this.all<{ id: string; shareId: string; state: FileState; cancelled: bigint; paused: bigint }>(
+        "SELECT id, share_id AS shareId, state, cancelled, paused FROM files WHERE account_id=? ORDER BY rowid", accountId);
+      for (const file of files) {
+        const share = byId.get(file.shareId);
+        if (!share || share.cancelled === 1n || share.paused === 1n || file.cancelled === 1n || file.paused === 1n) continue;
+        if (!["failed", "needs_attention", "retry_wait", "waiting_space"].includes(file.state)) continue;
+        const unknown = this.get(`SELECT o.id FROM operations o WHERE o.file_id=? AND ${pendingOperation}`, file.id);
+        this.run("UPDATE files SET state=?,retries=0,retry_at=NULL,last_error=NULL WHERE id=?", unknown ? "reconciling" : "ready", file.id);
+        if (this.delivery(accountId, file.id)?.ranges?.mode === "sequential") this.run("UPDATE deliveries SET ranges_json=NULL WHERE file_id=?", file.id);
+        count++;
+      }
+      return count;
     });
   }
   summary(accountId: string, id: string): ShareSummary {

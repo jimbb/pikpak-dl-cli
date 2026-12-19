@@ -137,6 +137,7 @@ xattr -d com.apple.quarantine ./pikpak-dl-cli-darwin-arm64
 | --- | --- |
 | `↑` `↓` / `←` `→` / `Enter` | 选择；折叠或展开分享；查看文件详情；在等待提取码的分享上输入提取码 |
 | `r` | 重试选中的文件或分享 |
+| `R` | 全部重试失败、需要处理与等待的任务（已完成、已取消与已暂停的项不变） |
 | `c` | 取消（需确认）；本地文件、断点和云端副本都保留，之后可用 `r` 恢复 |
 | `p` / `P` | 暂停或继续选中项；全部暂停，或有暂停时全部开始。暂停状态在重启后保持 |
 | `x` / `X` | 释放选中项的云端副本，或删除无副本的任务（含尚未转存的未完成任务）；释放全部已完成与已取消任务的云端副本（都需确认） |
@@ -181,6 +182,7 @@ xattr -d com.apple.quarantine ./pikpak-dl-cli-darwin-arm64
 - **剪贴板监听**：关闭后只能用 `a` 粘贴。
 - **下载连接数**：单个文件同时使用的连接数，1–8，默认 4。
 - **同时下载文件数**：1–5，默认 1；会员最多 5 个，免费账号只能 1 个。
+- **同名文件**：下载前遇到已有同名文件时用 ←→ 选择保留两份（默认）、大小相同跳过或校验相同跳过（比较大小与 GCID）；不一致时保留两份。
 - **语言**：用 ←→ 在跟随系统、简体中文、English、日本語之间切换，界面立即改用新语言。
 
 <p align="center">
@@ -206,6 +208,7 @@ xattr -d com.apple.quarantine ./pikpak-dl-cli-darwin-arm64
 .\pikpak-dl-cli-windows-x64.exe config --connections 6
 .\pikpak-dl-cli-windows-x64.exe config --files 3
 .\pikpak-dl-cli-windows-x64.exe config --language en         # 界面语言：auto、zh-CN、en、ja
+.\pikpak-dl-cli-windows-x64.exe config --existing skip-checksum  # 同名文件：rename、skip-size、skip-checksum
 .\pikpak-dl-cli-windows-x64.exe logout                      # 清除令牌，保留任务
 ```
 

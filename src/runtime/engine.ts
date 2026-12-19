@@ -1,6 +1,7 @@
 import { AppError } from "../errors";
 import type { SecretStore } from "../platform/types";
-import type { LocalFileSystem } from "../platform/files";
+import type { LocalFileSystem, LocalFile } from "../platform/files";
+import { configuredExistingFiles } from "../download/existing-files";
 import type { FileRecord, ReleaseTarget, Store } from "../state/store";
 import { Drive, definitelyMissing } from "../pikpak/drive";
 import { Restore, RestoreSpaceError } from "../pikpak/restore";
@@ -9,7 +10,7 @@ import { scanShare, ShareScanError } from "../pikpak/shares";
 import { ProviderError } from "../pikpak/protocol";
 import { FileWorkspace } from "../download/workspace";
 import { download, DownloadError, remainingBytes, type DownloadTransport } from "../download/transfer";
-import { publishVerified, reconcilePublication } from "../download/publish";
+import { publishVerified, reconcilePublication, hashFile } from "../download/publish";
 import { originalLink, secureDownloadUrl } from "../download/original-link";
 import { configuredConnections } from "../download/connections";
 import { configuredActiveFiles } from "./active-files";
@@ -17,7 +18,7 @@ import { collectShareAccess } from "../auth/share-access";
 import type { AccountTier } from "../pikpak/tier";
 import { scanBlockingPauses } from "../state/model";
 
-export type RuntimeEvent = { type: string; id?: string; reason?: string; count?: number; bytes?: bigint; size?: bigint };
+export type RuntimeEvent = { type: string; id?: string; reason?: string; count?: number; bytes?: bigint; size?: bigint; mode?: string };
 export type ActiveTarget = { fileId: string; shareId: string };
 export type EngineOptions = { tier?: Pick<AccountTier, "refresh" | "cap"> };
 // 手动释放的预览：可释放的副本数、合计大小、其中未完成文件的副本数，以及释放后会删除的记录数（已完成或已取消的文件，没有文件的已取消分享各算一条）；
@@ -249,6 +250,36 @@ export class Engine {
   releasingShareIds(): string[] { return this.excludedShares(); }
   // 等待后台释放在安全点结束（会话停止时信号已中断）。
   async settleReleases(): Promise<void> { await Promise.allSettled([...this.releases]); }
+  // 已有同名文件：按配置比较大小或校验值，一致时直接标记完成（不转存、不下载、不覆盖）；不一致则按原流程保留两份。
+  private async skipExisting(file: FileRecord, signal: AbortSignal): Promise<boolean> {
+    const mode = configuredExistingFiles(this.store);
+    if (mode === "rename") return false;
+    const account = this.drive.accountId, current = this.store.file(account, file.id);
+    if (current.state !== "ready" || current.cancelled || this.store.share(account, current.shareId).cancelled) return false;
+    if (this.store.unresolved(account).some(item => item.fileId === current.id)) return false;
+    if (this.store.delivery(account, current.id)) return false;
+    let workspace: FileWorkspace | undefined;
+    try {
+      workspace = await this.local(current);
+      const plan = await workspace.prepare(current);
+      const directory = await workspace.directory(plan.parent);
+      let existing: LocalFile;
+      try { existing = await directory.file(plan.name, false, true); } catch { return false; }
+      try {
+        const info = await existing.info();
+        if (info.size !== current.size) return false;
+        let sha256: string | null = null;
+        if (mode === "skip-checksum") {
+          const digest = await hashFile(existing, current.size, signal);
+          if (digest.gcid !== current.gcid) return false;
+          sha256 = digest.sha256;
+        }
+        this.store.completeExisting(account, current.id, info.identity, { sha256, verification: mode === "skip-size" ? "size" : "gcid+sha256" });
+        this.event({ type: "existing_skipped", id: current.id });
+        return true;
+      } finally { await existing.close(); }
+    } finally { await workspace?.close(); }
+  }
   private async local(file: FileRecord): Promise<FileWorkspace> {
     try { return await FileWorkspace.open(this.store, this.drive.accountId, file.shareId, this.filesystem); }
     catch (error) { this.pause("target_unavailable", file.id); throw error; }
@@ -376,6 +407,7 @@ export class Engine {
         // 与串行步骤相同，先改为 ready 并清除到期时间：之后的临时失败按同一分类记为稍后重试，转存后可以立即下载。
         this.store.prepareSave(account, file.id);
         const current = this.store.file(account, file.id);
+        if (await this.skipExisting(current, signal)) return true;
         // 先核对来源再计划空间：来源已不可用时不为它回收副本。
         await this.restore.checkSource(current, signal);
         const space = await this.exclusive(() => this.space.ensure(current.size, signal));
@@ -419,6 +451,7 @@ export class Engine {
     let workspace: FileWorkspace | undefined;
     try {
       if (["discovered", "retry_wait", "waiting_space"].includes(file.state)) { this.store.transition(account, file.id, "ready"); file = this.store.file(account, file.id); }
+      if (await this.skipExisting(file, signal)) return true;
       if (file.state === "publishing" || (file.state === "reconciling" && this.store.delivery(account, file.id)?.sha256)) {
         const target = file;
         delivery = async (local, taskSignal) => {

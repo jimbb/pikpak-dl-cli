@@ -150,7 +150,7 @@ export function MainPanel({ snapshot, rows, selected, offset, size, theme, overl
       <Rule width={width} theme={theme} label={creditLabel()} />
       {snapshot.stopping
         ? <Text {...theme.paint("warning")}>{t().main.stopping}</Text>
-        : <Keys items={keys} theme={theme} />}
+        : <Keys items={keys} theme={theme} maxWidth={width} />}
     </Box>
   );
 }

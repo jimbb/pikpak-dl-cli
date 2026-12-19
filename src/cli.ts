@@ -15,6 +15,7 @@ import { clipboardWorker } from "./intake/clipboard-worker";
 import { watch } from "./runtime/watch";
 import { interruptible } from "./runtime/lifecycle";
 import { configuredConnections, saveConnections } from "./download/connections";
+import { saveExistingFiles } from "./download/existing-files";
 import { configuredActiveFiles, saveActiveFiles } from "./runtime/active-files";
 import { storedTier, tierCap } from "./pikpak/tier";
 import { t } from "./i18n";
@@ -80,7 +81,7 @@ export async function runCli(args: string[]): Promise<void> {
     return;
   }
   if (["config", "retry", "cancel", "login", "logout", "watch", "permissions"].includes(command!)) {
-    if (command === "config" ? args.length !== 3 || !["--output", "--connections", "--files", "--language"].includes(args[1]!) : ["retry", "cancel"].includes(command!) && args.length !== 2) throw new AppError("invalid_input");
+    if (command === "config" ? args.length !== 3 || !["--output", "--connections", "--files", "--language", "--existing"].includes(args[1]!) : ["retry", "cancel"].includes(command!) && args.length !== 2) throw new AppError("invalid_input");
     if (command === "login" && (args.length > 2 || (args[1] && args[1] !== "--force"))) throw new AppError("invalid_input");
     if ((command === "logout" || command === "permissions") && args.length !== 1) throw new AppError("invalid_input");
     if (command === "watch" && args.length !== 1 && !(args.length === 3 && args[1] === "--output")) throw new AppError("invalid_input");
@@ -122,6 +123,9 @@ export async function runCli(args: string[]): Promise<void> {
           // 先保存并切换，再取文字：确认提示已经是新语言。
           const setting = saveLanguage(store, args[2]!);
           console.log(t().cli.savedLanguage(languageName(setting)));
+        } else if (command === "config" && args[1] === "--existing") {
+          const mode = saveExistingFiles(store, args[2]!);
+          console.log(t().cli.savedExistingFiles(t().settings.existingModes[mode]));
         } else if (command === "config") {
           const output = await realpath(resolve(args[2]!));
           if (!(await stat(output)).isDirectory()) throw new AppError("invalid_input");

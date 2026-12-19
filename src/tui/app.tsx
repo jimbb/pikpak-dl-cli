@@ -11,6 +11,7 @@ import { formatBytes } from "./format";
 import type { ReleasePreview } from "../runtime/engine";
 import { t } from "../i18n";
 import { LANGUAGE_SETTINGS } from "../i18n/language";
+import { EXISTING_FILE_MODES } from "../download/existing-files";
 
 // 释放确认框的说明（add-task-controls 决策 5、7）：只删记录（区分未完成与已完成/已取消）、只有已完成、只有未完成、两者都有。
 function releaseDetail(preview: Extract<ReleasePreview, { ok: true }>): string {
@@ -132,6 +133,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
       } else if (row.kind === "share") setExpanded(value => ({ ...value, [row.share.id]: !row.expanded }));
       else setScreen({ kind: "detail", fileId: row.file.id });
     } else if (input === "r" && row) void run({ kind: "retry", id: row.kind === "share" ? row.share.id : row.file.id });
+    else if (input === "R") void run({ kind: "retryAll" });
     else if (input === "c") askCancel(row, { kind: "main" });
     else if (input === "x") askRelease(row, { kind: "main" });
     else if (input === "X") askReleaseAll();
@@ -232,6 +234,9 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
       const count = snapshot.activeFiles.configured + (key.rightArrow ? 1 : -1);
       if (count >= 1 && count <= MAX_ACTIVE_FILES) void run({ kind: "setActiveFiles", count });
     } else if (setting.selected === 5 && (key.leftArrow || key.rightArrow)) {
+      const index = EXISTING_FILE_MODES.indexOf(snapshot.existingFiles), step = key.rightArrow ? 1 : EXISTING_FILE_MODES.length - 1;
+      void run({ kind: "setExistingFiles", mode: EXISTING_FILE_MODES[(index + step) % EXISTING_FILE_MODES.length]! });
+    } else if (setting.selected === 6 && (key.leftArrow || key.rightArrow)) {
       // 语言在跟随系统、简体中文、English、日本語之间循环。
       const index = LANGUAGE_SETTINGS.indexOf(snapshot.language), step = key.rightArrow ? 1 : LANGUAGE_SETTINGS.length - 1;
       void run({ kind: "setLanguage", language: LANGUAGE_SETTINGS[(index + step) % LANGUAGE_SETTINGS.length]! });
@@ -258,7 +263,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   }
   if (screen.kind === "account") return <AccountPage account={snapshot.account} quota={snapshot.quota} confirming={screen.confirming} size={size} theme={theme} />;
   if (screen.kind === "settings") {
-    return <SettingsPage account={snapshot.account} outputRoot={snapshot.outputRoot} clipboardOn={snapshot.clipboard !== "off"} connections={snapshot.connections} activeFiles={snapshot.activeFiles} language={snapshot.language} selected={setting.selected} editing={setting.editing}
+    return <SettingsPage account={snapshot.account} outputRoot={snapshot.outputRoot} clipboardOn={snapshot.clipboard !== "off"} connections={snapshot.connections} activeFiles={snapshot.activeFiles} existingFiles={snapshot.existingFiles} language={snapshot.language} selected={setting.selected} editing={setting.editing}
       draft={draft} error={setting.error} size={size} theme={theme} />;
   }
   const key = t().keys, dialog = t().dialogs;
@@ -266,7 +271,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     : screen.kind === "quit" ? [["y", key.quit], ["n", key.back]]
     : screen.kind === "paste" || screen.kind === "passCode" ? [["Enter", key.submit], ["Esc", key.cancel]]
     // 单项与全部合写，与“x/X 释放/全部”一致；有暂停时 P 是全部开始，写明“全部开始”。
-    : [["Enter", row?.kind === "share" && needsPassCode(row.share) ? key.passCode : key.details], ["r", key.retry], ["c", key.cancel], ["p/P", key.pauseAll(!!row && selectedPaused(row), anyPaused)],
+    : [["Enter", row?.kind === "share" && needsPassCode(row.share) ? key.passCode : key.details], ["r/R", key.retryAll], ["c", key.cancel], ["p/P", key.pauseAll(!!row && selectedPaused(row), anyPaused)],
       ["x/X", key.releaseAll], ["o", key.folder], ["a", key.paste], ["s", key.settings], ["q", key.quit]];
   const overlay = screen.kind === "confirm" && screen.release
     ? <ConfirmDialog heading={screen.release.copies ? dialog.releaseHeading : dialog.removeHeading} title={screen.title} confirm={screen.release.copies ? dialog.releaseConfirm : dialog.removeConfirm}

@@ -10,13 +10,14 @@ import type { Engine, ReleasePreview, RuntimeEvent } from "./engine";
 import { saveConnections } from "../download/connections";
 import { saveActiveFiles } from "./active-files";
 import { saveLanguage } from "../i18n/language";
+import { saveExistingFiles, type ExistingFileMode } from "../download/existing-files";
 
 export type SessionCommand =
-  | { kind: "retry"; id: string } | { kind: "cancel"; id: string }
+  | { kind: "retry"; id: string } | { kind: "retryAll" } | { kind: "cancel"; id: string }
   | { kind: "pauseQueue" } | { kind: "resumeQueue" }
   | { kind: "submitText"; text: string } | { kind: "setPassCode"; id: string; passCode: string } | { kind: "setOutputRoot"; path: string }
   | { kind: "setClipboardWatch"; enabled: boolean } | { kind: "setDownloadConnections"; count: number } | { kind: "setActiveFiles"; count: number }
-  | { kind: "setLanguage"; language: string }
+  | { kind: "setLanguage"; language: string } | { kind: "setExistingFiles"; mode: ExistingFileMode }
   | { kind: "pauseTask"; id: string } | { kind: "resumeTask"; id: string } | { kind: "startAll" } | { kind: "releaseCopy"; id: string } | { kind: "releaseAll" };
 export type CommandResult = { ok: true; ids: string[]; issues: string[] } | { ok: false; reason: string };
 // stopActive / isPooled 对应下载池（add-concurrent-file-downloads）；只有串行执行器的测试替身可以不提供。
@@ -186,6 +187,7 @@ export class RuntimeSession {
         if (this.releasingTarget(command.id)) { this.emit({ type: "command_failed", reason: "task_releasing", ...id }); return { ok: false, reason: "task_releasing" }; }
         this.store.retry(account, command.id);
       }
+      else if (command.kind === "retryAll") { count = this.store.retryAll(account); }
       else if (command.kind === "cancel") {
         // 先写取消标记，调度不再选这些文件；再停下下载池中的目标（或该分享的文件）与正在扫描的该分享，最后结束其活动扫描，其他在途文件继续。
         this.store.cancel(account, command.id); this.store.recheckCancelledPause(account);
@@ -224,6 +226,7 @@ export class RuntimeSession {
       else if (command.kind === "setActiveFiles") saveActiveFiles(this.store, command.count);
       // 先保存并切换语言，再发出命令事件，事件区的确认文字已经是新语言（add-multilingual-ui 决策 3）。
       else if (command.kind === "setLanguage") saveLanguage(this.store, command.language);
+      else if (command.kind === "setExistingFiles") saveExistingFiles(this.store, command.mode);
       else if (command.kind === "setClipboardWatch") {
         this.store.setConfig("clipboard_watch", command.enabled ? "1" : "0");
         if (!command.enabled) await this.stopIntake(); else if (this.running) this.startIntake();
@@ -238,7 +241,8 @@ export class RuntimeSession {
         result = intake.failure ? { ok: false, reason: intake.failure } : { ok: true, ids: intake.ids, issues: intake.issues };
       }
       // 只删除记录（云盘中已没有副本）时，事件用 size 携带要删除的记录数。
-      this.emit({ type: "command", reason: command.kind, ...id, ...(count === undefined ? {} : { count }), ...(records === undefined ? {} : { size: BigInt(records) }) });
+      this.emit({ type: "command", reason: command.kind, ...id, ...(count === undefined ? {} : { count }), ...(records === undefined ? {} : { size: BigInt(records) }),
+        ...(command.kind === "setExistingFiles" ? { mode: command.mode } : {}) });
       return result;
     } catch (error) {
       const reason = error instanceof AppError ? error.code : "operation_failed";

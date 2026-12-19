@@ -8,6 +8,7 @@ import { Keys, Rule, Title, boxHighlight, textHighlight } from "./parts";
 import type { Size } from "./main-panel";
 import { about } from "../about";
 import { DEFAULT_CONNECTIONS, MAX_CONNECTIONS } from "../download/connections";
+import type { ExistingFileMode } from "../download/existing-files";
 import { DEFAULT_ACTIVE_FILES, MAX_ACTIVE_FILES } from "../runtime/active-files";
 import { PAID_ACTIVE_FILES } from "../pikpak/tier";
 import type { AccountView, TuiSnapshot } from "./controller";
@@ -70,7 +71,7 @@ function permissionSummary(account: AccountView | null): [string, Tone] {
   return missing.length ? [text.missing(permissionNames(missing)), "error"] : [text.complete, "done"];
 }
 
-export const SETTINGS_ITEMS = 6;
+export const SETTINGS_ITEMS = 7;
 function settingKeys(editing: boolean, selected: number): Array<[string, string]> {
   const key = t().keys;
   if (editing) return [["Enter", key.save], ["Esc", key.discard]];
@@ -80,13 +81,13 @@ function settingKeys(editing: boolean, selected: number): Array<[string, string]
 }
 // 受账号等级限制时说明实际生效值的原因。
 const tierReason = (tier: TuiSnapshot["activeFiles"]["tier"]) => tier === "free" ? t().settings.tierFree : t().settings.tierUnknown;
-export function SettingsPage({ account, outputRoot, clipboardOn, connections, activeFiles, language, selected, editing, draft, error, size, theme }: {
-  account: AccountView | null; outputRoot: string | null; clipboardOn: boolean; connections: number; activeFiles: TuiSnapshot["activeFiles"]; language: LanguageSetting;
+export function SettingsPage({ account, outputRoot, clipboardOn, connections, activeFiles, existingFiles, language, selected, editing, draft, error, size, theme }: {
+  account: AccountView | null; outputRoot: string | null; clipboardOn: boolean; connections: number; activeFiles: TuiSnapshot["activeFiles"]; existingFiles: ExistingFileMode; language: LanguageSetting;
   selected: number; editing: boolean; draft: string; error: string | null; size: Size; theme: Theme;
 }) {
   const text = t().settings;
   // 标签列（含与取值之间的两格）与说明的左边距：中文为 16 与 18。
-  const column = columnFor([text.account, text.output, text.clipboard, text.connections, text.activeFiles, text.language, text.about].map(label => `${label}  `), 16) + 2;
+  const column = columnFor([text.account, text.output, text.clipboard, text.connections, text.activeFiles, text.existingFiles, text.language, text.about].map(label => `${label}  `), 16) + 2;
   const item = (index: number, label: string, value: (on: boolean) => React.ReactNode, note: string) => {
     const on = selected === index;
     return (
@@ -131,7 +132,10 @@ export function SettingsPage({ account, outputRoot, clipboardOn, connections, ac
             {activeFiles.effective < activeFiles.configured && <Text {...theme.paint("warning", on)}>{text.effective(activeFiles.effective, tierReason(activeFiles.tier))}</Text>}
           </Text>
         ), text.activeFilesNote(MAX_ACTIVE_FILES, DEFAULT_ACTIVE_FILES, PAID_ACTIVE_FILES))}
-        {item(5, text.language, on => (
+        {item(5, text.existingFiles, on => (
+          <Text><Text {...theme.paint("key", on)}>◀ </Text><Text {...theme.paint("strong", on)} bold>{text.existingModes[existingFiles]}</Text><Text {...theme.paint("key", on)}> ▶</Text></Text>
+        ), text.existingFilesNote)}
+        {item(6, text.language, on => (
           <Text><Text {...theme.paint("key", on)}>◀ </Text><Text {...theme.paint("strong", on)} bold>{languageName(language)}</Text><Text {...theme.paint("key", on)}> ▶</Text></Text>
         ), text.languageNote)}
         {error && <Text {...theme.paint("error")}>✗ {error}</Text>}

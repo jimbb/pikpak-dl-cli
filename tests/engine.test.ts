@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -9,6 +9,7 @@ import { systemFiles } from "../src/platform/file-system";
 import { Drive } from "../src/pikpak/drive";
 import { ProviderError } from "../src/pikpak/protocol";
 import { Engine, type RuntimeEvent } from "../src/runtime/engine";
+import { FileWorkspace } from "../src/download/workspace";
 import type { LocalFileSystem } from "../src/platform/files";
 import type { PauseReason } from "../src/state/model";
 import { advance, engineFixture } from "./fixtures/engine";
@@ -28,6 +29,59 @@ test.if(nativeFiles)("分享总大小大于容量，逐文件转存、交付、�
     expect(f.store.summary("account", f.share.id)).toMatchObject({ status: "completed", total: 2, completed: 2 });
     expect(f.state.saves).toBe(2); expect(f.state.deleted).toEqual(["copy-1"]); expect(f.state.usage).toBe(50n);
     for (const file of f.store.files("account")) expect(await readFile(f.store.delivery("account", file.id)!.targetPath)).toEqual(f.sources.find(source => source.id === file.sourceId)!.bytes);
+  } finally { await f.close(); }
+});
+
+test.if(nativeFiles)("已有同名文件校验一致时跳过转存与下载，大小模式允许无本地摘要", async () => {
+  const f = await fixture(1); const signal = new AbortController().signal;
+  try {
+    await f.engine.scan(signal);
+    const file = f.store.files("account")[0]!;
+    const workspace = await FileWorkspace.open(f.store, "account", f.share.id, localFiles()); await workspace.close();
+    const directory = join(f.root, "synthetic-share");
+    await writeFile(join(directory, "file.bin"), f.sources[0]!.bytes);
+    f.store.setConfig("existing_files", "skip-checksum");
+    expect(await f.engine.presave(signal)).toBe(true);
+    expect(f.store.file("account", file.id)).toMatchObject({ state: "completed", lastError: "existing_skipped" });
+    expect(f.state.saves).toBe(0); expect(f.store.unresolved("account")).toEqual([]);
+    expect(f.store.delivery("account", file.id)).toMatchObject({ verification: "gcid+sha256", tempPath: join(directory, "file.bin"), targetPath: join(directory, "file.bin") });
+    expect(f.store.delivery("account", file.id)?.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(await readFile(join(directory, "file.bin"))).toEqual(f.sources[0]!.bytes);
+  } finally { await f.close(); }
+});
+
+test.if(nativeFiles)("已有同名文件大小相同但内容不同：校验模式保留两份并下载新文件", async () => {
+  const f = await fixture(1); const signal = new AbortController().signal;
+  try {
+    await f.engine.scan(signal);
+    const file = f.store.files("account")[0]!;
+    const workspace = await FileWorkspace.open(f.store, "account", f.share.id, localFiles()); await workspace.close();
+    const directory = join(f.root, "synthetic-share"), original = Buffer.alloc(40, 9);
+    await writeFile(join(directory, "file.bin"), original);
+    f.store.setConfig("existing_files", "skip-checksum");
+    expect(await f.engine.step(signal)).toBe(true);
+    expect(f.store.file("account", file.id)).toMatchObject({ state: "completed", lastError: null });
+    expect(f.state.saves).toBe(1);
+    expect(await readFile(join(directory, "file.bin"))).toEqual(original);
+    const delivery = f.store.delivery("account", file.id)!;
+    expect(delivery.targetPath).not.toBe(join(directory, "file.bin"));
+    expect(await readFile(delivery.targetPath)).toEqual(f.sources[0]!.bytes);
+  } finally { await f.close(); }
+});
+
+test.if(nativeFiles)("已有同名文件按大小跳过时不读取内容，记录大小验证方式", async () => {
+  const f = await fixture(1); const signal = new AbortController().signal;
+  try {
+    await f.engine.scan(signal);
+    const file = f.store.files("account")[0]!;
+    const workspace = await FileWorkspace.open(f.store, "account", f.share.id, localFiles()); await workspace.close();
+    const directory = join(f.root, "synthetic-share");
+    await writeFile(join(directory, "file.bin"), Buffer.alloc(40, 7));
+    f.store.setConfig("existing_files", "skip-size");
+    expect(await f.engine.step(signal)).toBe(true);
+    expect(f.store.file("account", file.id)).toMatchObject({ state: "completed", lastError: "existing_skipped" });
+    expect(f.state.saves).toBe(0);
+    expect(f.store.delivery("account", file.id)).toMatchObject({ verification: "size", sha256: null, targetPath: join(directory, "file.bin") });
   } finally { await f.close(); }
 });
 

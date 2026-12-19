@@ -35,11 +35,14 @@ export function Rule({ width, theme, label }: { width: number; theme: Theme; lab
   return <Text><Text {...theme.paint("muted")}>{"─".repeat(room)} </Text><Segments segments={label} theme={theme} /><Text {...theme.paint("muted")}> ──</Text></Text>;
 }
 export const creditLabel = (): Segment[] => [{ text: t().author, tone: "muted" }, { text: about.author, tone: "text" }, { text: " · ", tone: "muted" }, { text: about.site, tone: "muted" }];
-export function Keys({ items, theme }: { items: Array<[string, string]>; theme: Theme }) {
+export function Keys({ items, theme, maxWidth }: { items: Array<[string, string]>; theme: Theme; maxWidth?: number }) {
+  // 项间默认留两格；超宽时改为单格，保证整行按键提示仍能完整显示。
+  const width = items.reduce((sum, [key, label]) => sum + displayWidth(key) + 1 + displayWidth(label), 0) + 2 * (items.length - 1);
+  const gap = maxWidth !== undefined && width > maxWidth ? " " : "  ";
   return (
     <Text wrap="truncate-end">
-      {/* 项间留两格，最后一项后不留空格：整行宽度只算文字本身。 */}
-      {items.map(([key, label], index) => <Text key={key}>{index > 0 && "  "}<Text {...theme.paint("key")} bold>{key}</Text><Text {...theme.paint("muted")}> {label}</Text></Text>)}
+      {/* 最后一项后不留空格：整行宽度只算文字本身。 */}
+      {items.map(([key, label], index) => <Text key={key}>{index > 0 && gap}<Text {...theme.paint("key")} bold>{key}</Text><Text {...theme.paint("muted")}> {label}</Text></Text>)}
     </Text>
   );
 }

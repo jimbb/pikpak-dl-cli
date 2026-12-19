@@ -54,6 +54,8 @@ export const zhCN = {
   config --files <1-5>   设置同时下载的文件数（默认 1；免费账号只能 1）
   config --language <auto|zh-CN|en|ja>
                          设置界面语言（默认 auto，跟随系统）
+  config --existing <rename|skip-size|skip-checksum>
+                         设置已有同名文件的处理方式（默认 rename：保留两份）
   retry <任务ID>         开启新的有限重试周期
   cancel <任务ID>        停止调度并保留资源
 `,
@@ -73,6 +75,7 @@ export const zhCN = {
     savedConnections: (count: number) => `已保存下载连接数 ${count}；从下一个文件开始生效。`,
     savedOutput: (moved: number) => `已保存默认下载目录${moved ? `；${moved} 个尚未开始的分享改用新目录` : ""}；已开始或已完成的分享保留原目录。`,
     savedLanguage: (name: string) => `已保存界面语言：${name}。`,
+    savedExistingFiles: (mode: string) => `已保存同名文件处理方式：${mode}。`,
     cancelled: "已取消未完成工作；本地文件、云端副本和操作记录均保留。",
     retried: "已安排重试；已完成版本保持不变，未知操作仍需先核对。",
   },
@@ -146,7 +149,7 @@ export const zhCN = {
     discovered: "排队中", ready: "排队中", saving: "转存中", awaiting_remote: "等待转存完成", downloading: "下载中", verifying: "校验中",
     publishing: "正在落盘", completed: "已完成", waiting_space: "等待云端空间", retry_wait: "稍后重试", failed: "失败", reconciling: "正在核对", needs_attention: "需要处理",
   } satisfies Record<FileState, string>,
-  looks: { releasing: "释放中", completedMissing: "已完成 · 本地文件已不在", cancelled: "已取消", paused: "已暂停", saved: "已转存，等待下载" },
+  looks: { releasing: "释放中", completedMissing: "已完成 · 本地文件已不在", cancelled: "已取消", paused: "已暂停", saved: "已转存，等待下载", existingSkipped: "已存在，跳过" },
 
   reasons: {
     access_required: { reason: "分享需要提取码，或提取码不正确", advice: "选中该分享按 Enter 输入提取码，或重新复制包含链接和提取码的完整分享文本。" },
@@ -225,6 +228,7 @@ export const zhCN = {
     saving: (file: string) => `正在转存 ${file}`,
     downloading: (file: string) => `开始下载 ${file}`,
     completed: (file: string) => `${file} 校验通过，已完成`,
+    existingSkipped: (file: string) => `${file} 已存在，已跳过`,
     waitingSpace: (file: string) => `${file} 等待云端空间`,
     paused: (reason: string) => `执行已暂停：${reason}`,
     attention: (file: string, reason: string) => `${file} 需要核对：${reason}`,
@@ -238,6 +242,7 @@ export const zhCN = {
     releaseDenied: (file: string, reason: string, code: string | null) => `${file} 的云端副本未能释放：${reason}${code ? `（${code}）` : ""}`,
     releaseFailed: (file: string, reason: string) => `${file} 的云端副本释放失败：${reason}`,
     retry: (target: string) => `已安排重试 ${target}`,
+    retryAll: (count: number) => count ? `已安排重试 ${count} 个失败或等待的任务` : "没有可重试的任务",
     cancel: (target: string) => `已取消 ${target}`,
     pauseTask: (target: string) => `已暂停 ${target}`,
     resumeTask: (target: string) => `已继续 ${target}`,
@@ -254,6 +259,7 @@ export const zhCN = {
     connections: "下载连接数已更新，从下一个文件开始生效",
     activeFiles: "同时下载的文件数已更新，名额空出时生效",
     language: (name: string) => `界面语言已切换为 ${name}`,
+    existingFiles: (mode: string) => `同名文件处理方式：${mode}`,
     passCode: (target: string) => `已更新 ${target} 的提取码，重新扫描`,
     failed: (reason: string) => `操作失败：${reason}`,
   },
@@ -283,7 +289,7 @@ export const zhCN = {
   },
 
   keys: {
-    details: "详情", passCode: "提取码", retry: "重试", cancel: "取消",
+    details: "详情", passCode: "提取码", retry: "重试", retryAll: "重试/全部", cancel: "取消",
     // 单项与全部合写：有暂停时 P 是全部开始，写明“全部开始”。
     pauseAll: (selectedPaused: boolean, anyPaused: boolean) => `${selectedPaused ? "继续" : "暂停"}/${anyPaused ? "全部开始" : "全部"}`, releaseAll: "释放/全部", folder: "目录",
     paste: "粘贴", settings: "设置", log: (expanded: boolean): string => expanded ? "收起日志" : "展开日志", quit: "退出", confirm: "确认", back: "返回", submit: "提交", releaseCopy: "释放云端副本", openFolder: "打开目录",
@@ -355,7 +361,9 @@ export const zhCN = {
 
   settings: {
     title: "设置",
-    account: "账号", output: "下载目录", clipboard: "剪贴板监听", connections: "下载连接数", activeFiles: "同时下载文件数", language: "语言", about: "关于",
+    account: "账号", output: "下载目录", clipboard: "剪贴板监听", connections: "下载连接数", activeFiles: "同时下载文件数", existingFiles: "同名文件", language: "语言", about: "关于",
+    existingModes: { rename: "保留两份", "skip-size": "大小相同跳过", "skip-checksum": "校验相同跳过" },
+    existingFilesNote: "下载前遇到已有同名文件：保留两份、大小相同跳过，或大小与 GCID 校验值都相同才跳过；不一致时保留两份",
     accountNote: "按 Enter 查看账号、会员、容量与授权权限，可重新授权或登出",
     outputEditing: "输入或粘贴目录后按 Enter 保存，Esc 放弃",
     outputNote: "新分享与尚未开始的分享使用新目录；已开始或已完成的分享保留原目录",

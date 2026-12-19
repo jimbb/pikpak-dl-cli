@@ -52,6 +52,8 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
   config --files <1-5>   同時にダウンロードするファイル数を設定（既定 1、無料アカウントは 1）
   config --language <auto|zh-CN|en|ja>
                          表示言語を設定（既定 auto：システムに従う）
+  config --existing <rename|skip-size|skip-checksum>
+                         既存ファイルの扱いを設定（既定 rename：両方保持）
   retry <タスクID>       回数制限付きの再試行を新たに開始
   cancel <タスクID>      スケジュールを停止し、リソースは保持
 `,
@@ -71,6 +73,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
     savedConnections: count => `ダウンロード接続数 ${count} を保存しました。次のファイルから適用されます。`,
     savedOutput: moved => `既定のダウンロード先を保存しました${moved ? `。未開始の共有 ${moved} 件が新しいフォルダを使います` : ""}。開始済みまたは完了した共有は元のフォルダのままです。`,
     savedLanguage: name => `表示言語を保存しました：${name}。`,
+    savedExistingFiles: mode => `既存ファイルの扱いを保存しました：${mode}。`,
     cancelled: "未完了の作業をキャンセルしました。ローカルファイル、クラウドのコピー、操作記録は保持されます。",
     retried: "再試行を予約しました。完了したバージョンは変わらず、不明な操作は先に確認が必要です。",
   },
@@ -144,7 +147,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
     discovered: "待機中", ready: "待機中", saving: "保存中", awaiting_remote: "保存完了待ち", downloading: "ダウンロード中", verifying: "検証中",
     publishing: "書き込み中", completed: "完了", waiting_space: "クラウドの空き待ち", retry_wait: "後で再試行", failed: "失敗", reconciling: "確認中", needs_attention: "要対応",
   },
-  looks: { releasing: "解放中", completedMissing: "完了 · ローカルファイルがありません", cancelled: "キャンセル済み", paused: "一時停止中", saved: "保存済み、ダウンロード待ち" },
+  looks: { releasing: "解放中", completedMissing: "完了 · ローカルファイルがありません", cancelled: "キャンセル済み", paused: "一時停止中", saved: "保存済み、ダウンロード待ち", existingSkipped: "既存のためスキップ" },
 
   reasons: {
     access_required: { reason: "共有にパスコードが必要か、パスコードが正しくありません", advice: "共有を選んで Enter でパスコードを入力するか、リンクとパスコードを含む共有テキスト全体をもう一度コピーしてください。" },
@@ -223,6 +226,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
     saving: file => `${file} を保存中`,
     downloading: file => `${file} のダウンロードを開始`,
     completed: file => `${file} の検証に成功し、完了しました`,
+    existingSkipped: file => `${file} は既に存在するためスキップしました`,
     waitingSpace: file => `${file} はクラウドの空きを待っています`,
     paused: reason => `実行を一時停止：${reason}`,
     attention: (file, reason) => `${file} は確認が必要です：${reason}`,
@@ -236,6 +240,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
     releaseDenied: (file, reason, code) => `${file} のクラウドのコピーを解放できませんでした：${reason}${code ? `（${code}）` : ""}`,
     releaseFailed: (file, reason) => `${file} のクラウドのコピーの解放に失敗しました：${reason}`,
     retry: target => `${target} の再試行を予約しました`,
+    retryAll: count => count ? `${count} 個の失敗または待機中のタスクの再試行を予約しました` : "再試行が必要なタスクはありません",
     cancel: target => `${target} をキャンセルしました`,
     pauseTask: target => `${target} を一時停止しました`,
     resumeTask: target => `${target} を再開しました`,
@@ -252,6 +257,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
     connections: "ダウンロード接続数を更新しました。次のファイルから適用されます",
     activeFiles: "同時ダウンロード数を更新しました。枠が空き次第適用されます",
     language: name => `表示言語を ${name} に切り替えました`,
+    existingFiles: mode => `既存ファイルの扱い：${mode}`,
     passCode: target => `${target}のパスコードを更新し、再スキャンします`,
     failed: reason => `操作に失敗しました：${reason}`,
   },
@@ -281,8 +287,8 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
   },
 
   keys: {
-    details: "詳細", passCode: "パスコード", retry: "再試行", cancel: "取消",
-    pauseAll: (selectedPaused, anyPaused) => selectedPaused ? "再開/全て開始" : anyPaused ? "停止/全て開始" : "停止/全て", releaseAll: "解放/全て", folder: "フォルダ",
+    details: "詳細", passCode: "パスコード", retry: "再試行", retryAll: "再試行/全て", cancel: "取消",
+    pauseAll: (selectedPaused, anyPaused) => selectedPaused ? "再開/全て" : anyPaused ? "停止/全て" : "停止/全て", releaseAll: "解放/全て", folder: "開く",
     paste: "貼付", settings: "設定", log: expanded => expanded ? "ログを折りたたむ" : "ログを展開", quit: "終了", confirm: "確定", back: "戻る", submit: "送信", releaseCopy: "クラウドのコピーを解放", openFolder: "フォルダを開く",
     save: "保存", discard: "破棄", select: "選択", adjust: "調整", view: "表示", edit: "変更", toggle: "切替", reauthorize: "再認可", logout: "ログアウト", confirmLogout: "ログアウトする",
   },
@@ -352,7 +358,9 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
 
   settings: {
     title: "設定",
-    account: "アカウント", output: "ダウンロード先", clipboard: "クリップボード監視", connections: "接続数", activeFiles: "同時ダウンロード数", language: "言語", about: "このアプリについて",
+    account: "アカウント", output: "ダウンロード先", clipboard: "クリップボード監視", connections: "接続数", activeFiles: "同時ダウンロード数", existingFiles: "既存ファイル", language: "言語", about: "このアプリについて",
+    existingModes: { rename: "両方保持", "skip-size": "サイズ一致でスキップ", "skip-checksum": "チェックサム一致でスキップ" },
+    existingFilesNote: "ダウンロード前に同名ファイルがある場合：両方保持、サイズ一致でスキップ、サイズと GCID チェックサムが一致する場合のみスキップ。内容が違う場合は両方保持",
     accountNote: "Enter でアカウント、会員情報、容量、権限を表示し、再認可やログアウトができます",
     outputEditing: "フォルダを入力または貼り付けて Enter で保存、Esc で破棄",
     outputNote: "新しい共有と未開始の共有に適用。開始済み・完了済みの共有は元のフォルダのまま",

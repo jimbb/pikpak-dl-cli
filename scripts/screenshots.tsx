@@ -92,6 +92,7 @@ function showcase(): TuiSnapshot {
       membership: { tier: "paid", type: "platinum", expire: Date.parse("2027-06-30T12:00:00") } },
     // 写明语言而不是跟随系统：截图不随生成机器的系统语言变化。
     language: locale(),
+    existingFiles: "rename",
   };
 }
 class ShowcaseController extends FakeController {

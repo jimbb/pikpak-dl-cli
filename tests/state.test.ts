@@ -238,12 +238,12 @@ test("结构版本 3 升到最新：先备份，旧检查点作为连续前缀�
   const legacy = new Database(f.path);
   legacy.exec("ALTER TABLE files DROP COLUMN paused; ALTER TABLE shares DROP COLUMN paused; ALTER TABLE deliveries DROP COLUMN ranges_json; PRAGMA user_version=3"); legacy.close();
   const store = f.reopen();
-  expect(SCHEMA_VERSION).toBe(7);
+  expect(SCHEMA_VERSION).toBe(8);
   expect(store.delivery("account-a", f.file.id)).toMatchObject({ checkpoint: 9007199254740992n, prefixSha256: "a".repeat(64) });
   expect(readdirSync(dirname(f.path)).filter(name => name.includes("backup-v3") && name.endsWith(".sqlite"))).toHaveLength(1);
   const db = new Database(f.path, { readonly: true });
   try {
-    expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(7);
+    expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(8);
     expect(db.query<{ paused: number }, [string]>("SELECT paused FROM files WHERE id=?").get(f.file.id)?.paused).toBe(0);
     expect(db.query<{ ranges: string | null }, [string]>("SELECT ranges_json AS ranges FROM deliveries WHERE file_id=?").get(f.file.id)?.ranges).toBe(null);
   } finally { db.close(); }
@@ -385,7 +385,7 @@ test("结构版本 5 升级：旧分享保留且目标目录为空，迁移后�
   expect(folder.id).not.toBe(f.share.id);
   expect(readdirSync(dirname(f.path)).filter(name => name.includes("backup-v5") && name.endsWith(".sqlite"))).toHaveLength(1);
   const db = new Database(f.path, { readonly: true });
-  try { expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(7); }
+  try { expect(Number(db.query("PRAGMA user_version").values()[0]![0])).toBe(8); }
   finally { db.close(); }
 });
 
@@ -406,6 +406,36 @@ test("结构版本 6 升级：解码已保存的编码目录标识并让分享�
   const renewed = store.claimScan("account-a", broken.id)!;
   expect(renewed.revision).toBe(1n);
   expect(store.nextDirectory(renewed)).toBeNull();
+});
+
+test("全部重试：重试失败与等待任务、重新扫描失败分享，跳过已完成、取消与暂停", () => {
+  const f = fixture();
+  const waiting = f.store.mergeFile(f.scan, { sourceId: "waiting", gcid: "b".repeat(40), size: 5n, relativePath: "waiting.bin" });
+  f.store.waitForSpace("account-a", waiting.id);
+  const paused = f.store.mergeFile(f.scan, { sourceId: "paused", gcid: "c".repeat(40), size: 5n, relativePath: "paused.bin" });
+  f.store.fileError("account-a", paused.id, "network_failure"); f.store.pauseTask("account-a", paused.id);
+  const cancelled = f.store.mergeFile(f.scan, { sourceId: "cancelled", gcid: "d".repeat(40), size: 5n, relativePath: "cancelled.bin" });
+  f.store.fileError("account-a", cancelled.id, "network_failure"); f.store.cancel("account-a", cancelled.id);
+  f.store.transition("account-a", f.file.id, "ready"); f.store.transition("account-a", f.file.id, "downloading");
+  f.store.transientFailure("account-a", f.file.id, "network_failure");
+  f.store.finishScan(f.scan, false, "scan_retry_exhausted");
+  expect(f.store.retryAll("account-a")).toBe(3);
+  expect(f.store.file("account-a", f.file.id)).toMatchObject({ state: "ready", retries: 0n, lastError: null });
+  expect(f.store.file("account-a", waiting.id)).toMatchObject({ state: "ready", retries: 0n, lastError: null });
+  expect(f.store.file("account-a", paused.id)).toMatchObject({ state: "failed", lastError: "network_failure" });
+  expect(f.store.file("account-a", cancelled.id).cancelled).toBe(true);
+  expect(f.store.share("account-a", f.share.id)).toMatchObject({ scanStatus: "pending", requestedRevision: 2n, lastError: null });
+  expect(f.store.claimScan("account-a", f.share.id)?.revision).toBe(2n);
+});
+
+test("已有同名文件按大小跳过的交付允许没有本地 SHA-256", () => {
+  const f = fixture();
+  f.store.transition("account-a", f.file.id, "ready");
+  f.store.allocateDelivery("account-a", f.file.id, "/fixed-output/tmp.pikpak-part", "/fixed-output/final.bin");
+  f.store.completeExisting("account-a", f.file.id, { volume: "synthetic-volume", file: "synthetic-file" }, { sha256: null, verification: "size" });
+  expect(f.store.file("account-a", f.file.id)).toMatchObject({ state: "completed", lastError: "existing_skipped" });
+  expect(f.store.delivery("account-a", f.file.id)).toMatchObject({ verification: "size", sha256: null, tempPath: "/fixed-output/final.bin", targetPath: "/fixed-output/final.bin" });
+  expect(() => new Store(f.path, true)).not.toThrow();
 });
 
 test("单项暂停：暂停文件与分享、调度跳过暂停项、继续分享清除文件标记、已完成文件忽略、全部开始不改变取消", () => {

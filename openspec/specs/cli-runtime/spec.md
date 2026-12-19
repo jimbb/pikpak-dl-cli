@@ -2,7 +2,9 @@
 
 ## Purpose
 提供无需 Bun、Node.js 或 TypeScript 运行时的单文件发行程序，以及前台运行、状态查看、显式重试与配置子命令。同一时刻只有一个实例写任务库，下载目录与账号范围由用户配置。
+
 ## Requirements
+
 ### Requirement: 独立跨平台发行
 
 系统 SHALL 为 macOS、Windows 和 Linux（glibc，x64 与 arm64）提供可运行的发行产物，使用一致的命令语义。用户 SHALL 无需安装官方 PikPak CLI、官方桌面应用或开发语言运行时，即可使用核心下载流程。Linux 上 SHALL 使用 Secret Service 保存凭据，任务库默认位于 `$XDG_DATA_HOME/PikpakDownloader`，未设置时位于 `~/.local/share/PikpakDownloader`。
@@ -49,7 +51,7 @@
 
 ### Requirement: 状态查看和显式重试
 
-系统 SHALL 提供帮助、账号状态、任务及文件状态查看、失败项重试和未完成任务取消入口，并显示可操作的错误原因。输出 SHALL 能区分扫描、转存、下载、校验、完成、部分失败、已取消、等待空间和等待授权；日志 SHALL 遵守凭据披露边界。
+系统 SHALL 提供帮助、账号状态、任务及文件状态查看、失败项重试和未完成任务取消入口，并显示可操作的错误原因。输出 SHALL 能区分扫描、转存、下载、校验、完成、部分失败、已取消、等待空间和等待授权；日志 SHALL 遵守凭据披露边界。配置子命令 SHALL 支持 `config --existing <rename|skip-size|skip-checksum>` 保存已有同名文件的处理模式，并拒绝其他取值。
 
 #### Scenario: 查看部分失败任务
 - **WHEN** 用户查询任务状态
@@ -58,6 +60,10 @@
 #### Scenario: 取消命令不清理文件
 - **WHEN** 用户停止监听后对分享或文件任务执行 `cancel`
 - **THEN** 系统显示已取消的工作范围和保留的资源，已完成成果保持完成，未完成工作不再调度；可以通过显式 `retry` 恢复
+
+#### Scenario: 配置已有同名文件处理模式
+- **WHEN** 用户运行 `config --existing skip-checksum`
+- **THEN** 系统保存该模式并输出确认；无效取值被拒绝且原值保持不变
 
 ### Requirement: 单执行实例和可见冲突
 
@@ -70,4 +76,3 @@
 #### Scenario: 执行期间发出冲突命令
 - **WHEN** 另一个进程尝试修改活动账号或重置正在执行的任务
 - **THEN** 系统明确说明冲突及处理方式，不直接改写执行中的状态
-

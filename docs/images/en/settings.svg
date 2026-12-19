@@ -209,26 +209,50 @@
 <text x="740.4 748.8 757.2 765.6" y="348.12" fill="#6b7089">slot</text>
 <text x="782.4 790.8" y="348.12" fill="#6b7089">is</text>
 <text x="807.6 816 824.4 832.8" y="348.12" fill="#6b7089">free</text>
-<text x="43.2 51.6 60 68.4 76.8 85.2 93.6 102" y="384.12" fill="#c8cee0">Language</text>
+<text x="43.2 51.6 60 68.4 76.8 85.2 93.6 102" y="384.12" fill="#c8cee0">Existing</text>
+<text x="118.8 127.2 135.6 144 152.4" y="384.12" fill="#c8cee0">files</text>
 <text x="194.4" y="384.12" fill="#ffd580">◀</text>
-<text x="211.2 219.6 228 236.4 244.8 253.2 261.6" y="384.12" fill="#ffffff" font-weight="700">English</text>
-<text x="278.4" y="384.12" fill="#ffd580">▶</text>
-<text x="194.4 202.8 211.2 219.6 228 236.4" y="402.12" fill="#6b7089">System</text>
-<text x="253.2 261.6 270 278.4 286.8 295.2 303.6" y="402.12" fill="#6b7089">follows</text>
-<text x="320.4 328.8 337.2" y="402.12" fill="#6b7089">the</text>
-<text x="354 362.4" y="402.12" fill="#6b7089">OS</text>
-<text x="379.2 387.6 396 404.4 412.8 421.2 429.6 438 446.4" y="402.12" fill="#6b7089">language;</text>
-<text x="463.2 471.6 480 488.4 496.8" y="402.12" fill="#6b7089">other</text>
-<text x="513.6 522 530.4 538.8 547.2 555.6 564 572.4 580.8" y="402.12" fill="#6b7089">languages</text>
-<text x="597.6 606 614.4 622.8" y="402.12" fill="#6b7089">fall</text>
-<text x="639.6 648 656.4 664.8" y="402.12" fill="#6b7089">back</text>
-<text x="681.6 690" y="402.12" fill="#6b7089">to</text>
-<text x="706.8 715.2 723.6 732 740.4 748.8 757.2" y="402.12" fill="#6b7089">English</text>
+<text x="211.2 219.6 228 236.4" y="384.12" fill="#ffffff" font-weight="700">keep</text>
+<text x="253.2 261.6 270 278.4" y="384.12" fill="#ffffff" font-weight="700">both</text>
+<text x="295.2" y="384.12" fill="#ffd580">▶</text>
+<text x="194.4 202.8 211.2 219.6" y="402.12" fill="#6b7089">When</text>
+<text x="236.4" y="402.12" fill="#6b7089">a</text>
+<text x="253.2 261.6 270 278.4 286.8" y="402.12" fill="#6b7089">local</text>
+<text x="303.6 312 320.4 328.8" y="402.12" fill="#6b7089">file</text>
+<text x="345.6 354 362.4 370.8" y="402.12" fill="#6b7089">with</text>
+<text x="387.6 396 404.4" y="402.12" fill="#6b7089">the</text>
+<text x="421.2 429.6 438 446.4" y="402.12" fill="#6b7089">same</text>
+<text x="463.2 471.6 480 488.4" y="402.12" fill="#6b7089">name</text>
+<text x="505.2 513.6 522 530.4 538.8 547.2 555.6" y="402.12" fill="#6b7089">exists:</text>
+<text x="572.4 580.8 589.2 597.6" y="402.12" fill="#6b7089">keep</text>
+<text x="614.4 622.8 631.2 639.6 648" y="402.12" fill="#6b7089">both,</text>
+<text x="664.8 673.2 681.6 690" y="402.12" fill="#6b7089">skip</text>
+<text x="706.8 715.2" y="402.12" fill="#6b7089">if</text>
+<text x="732 740.4 748.8 757.2" y="402.12" fill="#6b7089">size</text>
+<text x="774 782.4 790.8 799.2 807.6 816 824.4 832.8" y="402.12" fill="#6b7089">matches,</text>
+<text x="849.6 858" y="402.12" fill="#6b7089">or</text>
+<text x="874.8 883.2 891.6 900" y="402.12" fill="#6b7089">skip</text>
+<text x="916.8 925.2 933.6 942" y="402.12" fill="#6b7089">onl…</text>
+<text x="43.2 51.6 60 68.4 76.8 85.2 93.6 102" y="438.12" fill="#c8cee0">Language</text>
+<text x="194.4" y="438.12" fill="#ffd580">◀</text>
+<text x="211.2 219.6 228 236.4 244.8 253.2 261.6" y="438.12" fill="#ffffff" font-weight="700">English</text>
+<text x="278.4" y="438.12" fill="#ffd580">▶</text>
+<text x="194.4 202.8 211.2 219.6 228 236.4" y="456.12" fill="#6b7089">System</text>
+<text x="253.2 261.6 270 278.4 286.8 295.2 303.6" y="456.12" fill="#6b7089">follows</text>
+<text x="320.4 328.8 337.2" y="456.12" fill="#6b7089">the</text>
+<text x="354 362.4" y="456.12" fill="#6b7089">OS</text>
+<text x="379.2 387.6 396 404.4 412.8 421.2 429.6 438 446.4" y="456.12" fill="#6b7089">language;</text>
+<text x="463.2 471.6 480 488.4 496.8" y="456.12" fill="#6b7089">other</text>
+<text x="513.6 522 530.4 538.8 547.2 555.6 564 572.4 580.8" y="456.12" fill="#6b7089">languages</text>
+<text x="597.6 606 614.4 622.8" y="456.12" fill="#6b7089">fall</text>
+<text x="639.6 648 656.4 664.8" y="456.12" fill="#6b7089">back</text>
+<text x="681.6 690" y="456.12" fill="#6b7089">to</text>
+<text x="706.8 715.2 723.6 732 740.4 748.8 757.2" y="456.12" fill="#6b7089">English</text>
 <text x="43.2 51.6 60 68.4 76.8" y="510.12" fill="#6b7089">About</text>
 <text x="194.4 202.8 211.2 219.6 228 236.4" y="510.12" fill="#ffffff">PikPak</text>
 <text x="253.2 261.6" y="510.12" fill="#ffffff">DL</text>
 <text x="278.4 286.8 295.2" y="510.12" fill="#ffffff">CLI</text>
-<text x="320.4 328.8 337.2 345.6 354 362.4 370.8" y="510.12" fill="#6b7089">v0.10.0</text>
+<text x="320.4 328.8 337.2 345.6 354 362.4 370.8" y="510.12" fill="#6b7089">v0.11.2</text>
 <text x="396" y="510.12" fill="#6b7089">·</text>
 <text x="421.2 429.6" y="510.12" fill="#6b7089">by</text>
 <text x="446.4 454.8 463.2 471.6" y="510.12" fill="#c8cee0">rozx</text>

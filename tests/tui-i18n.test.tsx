@@ -43,7 +43,7 @@ test("英文界面：标题栏、状态、事件提示与确认框都是英文�
   const { frame, press } = mount(controller); await settle();
   const text = frame();
   expect(text).toContain("● Signed in"); expect(text).toContain("Clipboard ● watching"); expect(text).toContain("“某某合集”  1/3 done");
-  expect(text).toContain("Queued"); expect(text).toContain("Waiting for cloud space"); expect(text).toContain("Enter info  r retry  c cancel");
+  expect(text).toContain("Queued"); expect(text).toContain("Waiting for cloud space"); expect(text).toContain("Enter info  r/R retry/all  c cancel");
   // 状态说明过长时只截断状态列，文件名保持在同一行。
   const failed = text.split("\n").find(line => line.includes("2.1 GB"))!;
   expect(failed).toContain("第一季"); expect(failed).toContain("Failed");
@@ -67,7 +67,7 @@ test("设置页的语言项：←→ 在跟随系统、简体中文、English、
   const controller = new FakeController();
   const { frame, press } = mount(controller); await settle();
   await press("s");
-  for (let index = 0; index < 5; index++) await press(keys.down);
+  for (let index = 0; index < 6; index++) await press(keys.down);
   expect(frame()).toMatch(/> 语言\s+◀ 跟随系统/);
   expect(lastLine(frame())).toContain("←→ 调整");
   await press(keys.right); await press(keys.left);

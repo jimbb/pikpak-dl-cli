@@ -313,6 +313,26 @@ test("队列暂停或下载相关的系统暂停时，扫描中的分享仍显�
   expect(icon()).toBeUndefined();
 });
 
+test("R 全部重试失败与等待任务", async () => {
+  const controller = new FakeController();
+  const { frame, press } = mount(controller); await settle();
+  expect(frame()).toContain("r/R 重试/全部");
+  await press("R");
+  expect(controller.commands).toEqual([{ kind: "retryAll" }]);
+});
+
+test("设置页调整同名文件处理方式：←→ 循环选择保留两份、大小相同跳过与校验相同跳过", async () => {
+  const controller = new FakeController();
+  const { frame, press } = mount(controller); await settle();
+  await press("s", keys.down, keys.down, keys.down, keys.down, keys.down);
+  expect(frame()).toContain("同名文件"); expect(frame()).toContain("◀ 保留两份 ▶");
+  expect(frame()).toContain("保留两份、大小相同跳过");
+  await press(keys.right, keys.left);
+  expect(controller.commands).toEqual([{ kind: "setExistingFiles", mode: "skip-size" }, { kind: "setExistingFiles", mode: "skip-checksum" }]);
+  controller.update({ existingFiles: "skip-checksum" }); await settle();
+  expect(frame()).toContain("◀ 校验相同跳过 ▶");
+});
+
 test("设置页调整下载连接数：显示当前值，←→ 发出命令，到达 1 或 8 后不再越界", async () => {
   const controller = new FakeController();
   const { frame, press } = mount(controller); await settle();
