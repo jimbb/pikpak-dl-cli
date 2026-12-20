@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, type FileRecord } from "../src/state/store";
 import { CHUNK_SIZE, type ByteRange } from "../src/state/ranges";
-import { ContentHasher, gcidBlockSize } from "../src/download/gcid";
+import { ContentHasher, gcidBlockSize, updateHashYielding } from "../src/download/gcid";
 import { UrlLease } from "../src/download/lease";
 import { downloadSegmented, reconcileSegments } from "../src/download/segmented";
 import type { DownloadTransport } from "../src/download/range-worker";
@@ -224,3 +224,18 @@ test("跨 128 MiB GCID 分块阈值：并行路径的 GCID 与独立参考实现
   const digest = await run(f, new MemoryFile(), cdn(content).http, 8).result;
   expect(digest).toEqual(f.digest); expect(digest.gcid).toBe(referenceGcid(content)); expect(digest.sha256).toBe(sha(content));
 }, 60000);
+
+test("updateHashYielding 与同步哈希结果完全一致，并在大块处理期间向事件循环让出", async () => {
+  const data = bytes(4 * 1048576 + 123, 33);
+  const sync = new ContentHasher(BigInt(data.length));
+  sync.update(data);
+  const yielded = new ContentHasher(BigInt(data.length));
+  let ticks = 0, running = true;
+  const probe = () => { ticks++; if (running) setImmediate(probe); };
+  setImmediate(probe);
+  await updateHashYielding(yielded, data);
+  running = false;
+  expect(yielded.digest()).toEqual(sync.digest());
+  // 4 MiB 按 512 KiB 分片至少让出 7 次，事件循环探针必然获得调度。
+  expect(ticks).toBeGreaterThanOrEqual(4);
+});

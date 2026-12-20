@@ -6,13 +6,14 @@ import { displayWidth, formatBytes, formatSpeed } from "./format";
 import { pauseExplanation } from "./view-model";
 import { about } from "../about";
 import { t } from "../i18n";
+import { userInputActive } from "./input-activity";
 
 // Box 只支持背景色；无颜色模式下选中改由文字反色表示。
 export const boxHighlight = (highlight: Highlight, on: boolean) => on && "backgroundColor" in highlight ? { backgroundColor: highlight.backgroundColor } : {};
 export const textHighlight = (highlight: Highlight, on: boolean) => !on ? {} : "inverse" in highlight ? { inverse: true } : highlight.color ? { color: highlight.color } : {};
 
 export const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-// 共享 120 ms 帧源：无订阅者时不启动计时器；叶子组件单独订阅，避免旋转帧切换触发整个主面板与标题栏重绘。
+// 共享 200 ms 帧源：无订阅者时不启动计时器；用户连续按键期间跳过本帧通知，避免动画与交互争抢渲染。
 let spinnerFrame = 0;
 let spinnerTimer: ReturnType<typeof setInterval> | null = null;
 const spinnerListeners = new Set<() => void>();
@@ -20,9 +21,10 @@ const subscribeSpinner = (listener: () => void) => {
   spinnerListeners.add(listener);
   if (!spinnerTimer) {
     spinnerTimer = setInterval(() => {
+      if (userInputActive()) return;
       spinnerFrame = (spinnerFrame + 1) % SPINNER.length;
       for (const notify of spinnerListeners) notify();
-    }, 120);
+    }, 200);
   }
   return () => {
     spinnerListeners.delete(listener);
@@ -75,18 +77,28 @@ export function Title({ text, theme, extra }: { text: string; theme: Theme; extr
 type HeaderItem = { segments: Segment[]; optional?: number };
 const ITEM_GAP = 3;
 // 正在下载、校验或落盘的文件（不含已取消）。只在同时下载数生效值大于 1 时显示，单文件时与该行的速度重复；暂停时执行器不在工作，不显示。
+// 经 WeakMap 缓存当前 snapshot.files 对应的活跃文件 ID 列表，纯进度 tick 仅遍历活跃项而非全表数千文件。
 const DELIVERING = new Set(["downloading", "verifying", "publishing"]);
+const deliveringIdsCache = new WeakMap<TuiSnapshot["files"], string[]>();
+function activeDeliveringIds(files: TuiSnapshot["files"]): string[] {
+  let cached = deliveringIdsCache.get(files);
+  if (!cached) {
+    cached = [];
+    for (const list of Object.values(files)) {
+      for (const file of list) {
+        if (!file.cancelled && DELIVERING.has(file.state)) cached.push(file.id);
+      }
+    }
+    deliveringIdsCache.set(files, cached);
+  }
+  return cached;
+}
 export function delivering(snapshot: TuiSnapshot): { count: number; rate: number } {
   if (snapshot.activeFiles.effective <= 1 || snapshot.userPaused || snapshot.systemPause) return { count: 0, rate: 0 };
-  let count = 0, rate = 0;
-  for (const list of Object.values(snapshot.files)) {
-    for (const file of list) {
-      if (file.cancelled || !DELIVERING.has(file.state)) continue;
-      count++;
-      rate += snapshot.progress[file.id]?.rate ?? 0;
-    }
-  }
-  return { count, rate };
+  const ids = activeDeliveringIds(snapshot.files);
+  let rate = 0;
+  for (const id of ids) rate += snapshot.progress[id]?.rate ?? 0;
+  return { count: ids.length, rate };
 }
 
 // 状态项按显示顺序排列；optional 越大越先省略：本地剩余、云盘、合计速度、在途文件数，登录与剪贴板始终保留。

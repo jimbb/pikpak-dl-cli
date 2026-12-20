@@ -2,7 +2,7 @@ import { AppError } from "../errors";
 import type { Store, FileRecord } from "../state/store";
 import type { LocalFile } from "../platform/files";
 import { readBlockFor, sameIdentity } from "../platform/files";
-import { ContentHasher } from "./gcid";
+import { ContentHasher, updateHashYielding } from "./gcid";
 import type { FileWorkspace } from "./workspace";
 
 export type PublishFileDiagnostic = { direct?: boolean; attachFallback?: string };
@@ -23,7 +23,7 @@ export async function hashFile(file: LocalFile, size: bigint, signal?: AbortSign
     const length = Number(size - offset < BigInt(blockSize) ? size - offset : BigInt(blockSize));
     const bytes = await file.read(offset, length);
     if (!bytes.byteLength) throw Error("local-file-truncated");
-    hash.update(bytes); offset += BigInt(bytes.byteLength);
+    await updateHashYielding(hash, bytes); offset += BigInt(bytes.byteLength);
     onProgress?.(offset);
   }
   if ((await file.info()).size !== size) throw Error("local-file-size-changed");

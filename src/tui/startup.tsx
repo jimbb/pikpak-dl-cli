@@ -8,7 +8,7 @@ import { Keys, Rule, SPINNER as spinner, Title } from "./parts";
 import { Brand } from "./brand";
 import { TuiApp, type AccountAction } from "./app";
 import { PERMISSIONS } from "../auth/permissions";
-import type { Size } from "./main-panel";
+import { viewportSize, type Size } from "./main-panel";
 import { t } from "../i18n";
 
 export type StartupDeps = {
@@ -41,7 +41,7 @@ const BRAND_COLUMNS = 60, BRAND_ROWS = 24;
 // 启动检查画面至少保留 splashMs，避免标志一闪而过。
 export function StartupApp({ deps, theme = createTheme(), size: fixedSize, splashMs = 800 }: { deps: StartupDeps; theme?: Theme; size?: Size; splashMs?: number }) {
   const windowSize = useWindowSize();
-  const size = fixedSize ?? windowSize;
+  const size = fixedSize ?? viewportSize(windowSize);
   const [phase, setPhase] = useState<Phase>({ kind: "checking" });
   const [tick, setTick] = useState(0);
   const abort = useRef<AbortController | null>(null);

@@ -1,7 +1,7 @@
 import type { Store, FileRecord, CopyRecord } from "../state/store";
 import { readBlockFor, type LocalFile } from "../platform/files";
 import type { RemoteFile } from "../pikpak/drive";
-import { ContentHasher } from "./gcid";
+import { ContentHasher, updateHashYielding } from "./gcid";
 import { hashFile, publishVerified } from "./publish";
 import type { FileWorkspace } from "./workspace";
 import { retryAfter } from "../pikpak/protocol";
@@ -22,7 +22,7 @@ async function prefix(file: LocalFile, size: bigint, bytes: bigint, signal?: Abo
     if (signal?.aborted) throw signal.reason ?? Error("interrupted");
     const chunk = await file.read(offset, Number(bytes - offset < blockSize ? bytes - offset : blockSize));
     if (!chunk.byteLength) throw new DownloadError("truncated_content");
-    hash.update(chunk); offset += BigInt(chunk.byteLength);
+    await updateHashYielding(hash, chunk); offset += BigInt(chunk.byteLength);
   }
   return hash;
 }

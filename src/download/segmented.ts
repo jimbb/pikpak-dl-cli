@@ -2,7 +2,7 @@ import { createHash, type Hash } from "node:crypto";
 import type { FileRecord, Store } from "../state/store";
 import { readBlockFor, type LocalFile } from "../platform/files";
 import { CHUNK_SIZE, MAX_RANGES, type ByteRange } from "../state/ranges";
-import { ContentHasher } from "./gcid";
+import { ContentHasher, updateHashYielding, yieldEventLoop } from "./gcid";
 import { ChunkPlan, ConnectionGate, chunkLength, type Chunk } from "./chunks";
 import { receiveRange, type DownloadTransport } from "./range-worker";
 import { DownloadError } from "./download-error";
@@ -25,13 +25,13 @@ const COOLDOWN_DEFAULT_MS = 5_000, COOLDOWN_MAX_MS = 60_000, RECOVER_AFTER = 16,
 // 持久化顺序模式并从头开始，由调用方改走顺序路径（决策 8）。
 export class SequentialFallback extends Error { constructor() { super("sequential_fallback"); } }
 
-async function readInto(local: LocalFile, start: bigint, end: bigint, sink: (bytes: Uint8Array) => void, signal?: AbortSignal): Promise<void> {
+async function readInto(local: LocalFile, start: bigint, end: bigint, sink: (bytes: Uint8Array) => void | Promise<void>, signal?: AbortSignal): Promise<void> {
   const block = BigInt(readBlockFor(local));
   for (let offset = start; offset < end;) {
     if (signal?.aborted) throw signal.reason ?? Error("interrupted");
     const bytes = await local.read(offset, Number(end - offset < block ? end - offset : block));
     if (!bytes.byteLength) throw new DownloadError("truncated_content");
-    sink(bytes); offset += BigInt(bytes.byteLength);
+    await sink(bytes); offset += BigInt(bytes.byteLength);
   }
 }
 
@@ -45,7 +45,7 @@ export async function reconcileSegments(store: Store, accountId: string, file: F
   let prefixValid = claimed === 0n;
   if (claimed > 0n && claimed <= file.size && info.size >= claimed && delivery.prefixSha256) {
     const candidate = new ContentHasher(file.size);
-    await readInto(local, 0n, claimed, bytes => candidate.update(bytes), signal);
+    await readInto(local, 0n, claimed, bytes => updateHashYielding(candidate, bytes), signal);
     if (candidate.prefixDigest() === delivery.prefixSha256) { hasher = candidate; prefix = claimed; prefixValid = true; }
   }
   if (prefixValid) ranges = delivery.ranges?.mode === "parallel" ? delivery.ranges.ranges : [];
@@ -54,7 +54,7 @@ export async function reconcileSegments(store: Store, accountId: string, file: F
   for (const range of ranges) {
     if (info.size < range.offset + range.bytes) continue;
     const hash: Hash = createHash("sha256");
-    await readInto(local, range.offset, range.offset + range.bytes, bytes => hash.update(bytes), signal);
+    await readInto(local, range.offset, range.offset + range.bytes, bytes => updateHashYielding(hash, bytes), signal);
     if (hash.copy().digest("hex") === range.sha256) plan.restore(range, hash);
   }
   if (info.size > file.size) { await local.truncate(file.size); await local.sync(); }
@@ -100,13 +100,24 @@ export async function downloadSegmented(options: SegmentedDownload): Promise<{ g
     for (let head = plan.head(); fold && head && !combined.aborted; head = plan.head()) {
       const entry = snapshot.find(range => range.offset === head!.start);
       if (!entry || entry.bytes !== chunkLength(head)) break;
-      // 先读进内存再核对，摘要不符时顺序哈希器不需要回滚。
+      // 边读边按片增量计算分块 SHA-256（避免 Buffer.concat 复制整块 8 MiB），校验通过后再分片并入顺序哈希器，不阻塞事件循环。
       const parts: Uint8Array[] = [];
-      try { await readInto(local, head.start, head.end, bytes => { parts.push(bytes); }, combined); } catch { break; }
-      const data = Buffer.concat(parts);
+      const chunkSha = createHash("sha256");
+      try {
+        await readInto(local, head.start, head.end, async bytes => {
+          parts.push(bytes);
+          await updateHashYielding(chunkSha, bytes);
+        }, combined);
+      } catch { break; }
       snapshot.splice(snapshot.indexOf(entry), 1);
-      if (createHash("sha256").update(data).digest("hex") !== entry.sha256) { plan.discard(head); break; }
-      hasher.update(data); plan.advance(head);
+      if (chunkSha.digest("hex") !== entry.sha256) { plan.discard(head); break; }
+      // 已通过分块核对后须完整喂完并推进前缀，保证 hasher 与 plan.prefix 严格一致。
+      for (const part of parts) {
+        await yieldEventLoop();
+        await updateHashYielding(hasher, part);
+      }
+      plan.advance(head);
+      await yieldEventLoop();
     }
     store.checkpoint(accountId, file.id, plan.prefix, hasher.prefixDigest(),
       { mode: "parallel", chunk: CHUNK_SIZE, ranges: snapshot.filter(range => range.offset >= plan.prefix) });

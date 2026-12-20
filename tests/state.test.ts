@@ -531,4 +531,34 @@ test("结构版本 8 升级到 9 自动补齐热点索引且保留数据", () =>
   } finally { db.close(); }
 });
 
+test("version 跳过下载中检查点、仅更新操作负载与扫描游标写入，状态变更与归零仍递增", () => {
+  const f = fixture();
+  f.store.transition("account-a", f.file.id, "ready");
+  f.store.transition("account-a", f.file.id, "downloading");
+  f.store.allocateDelivery("account-a", f.file.id, "/fixed-output/a.part", "/fixed-output/a.bin");
+  const op = f.store.beginOperation("account-a", f.file.id, "restore", { sent: true });
+  const v0 = f.store.version();
+
+  // 下载中推进断点、更新轮询计数与写入扫描游标表不递增 version。
+  f.store.checkpoint("account-a", f.file.id, 50n, "a".repeat(64));
+  expect(f.store.version()).toBe(v0);
+  f.store.updateOperation("account-a", op, { payload: { polls: 1 } });
+  expect(f.store.version()).toBe(v0);
+  f.store.queueDirectory(f.scan, "dir-1", [{ id: "dir-1", name: "sub" }]);
+  f.store.startDirectory(f.scan, "dir-1");
+  f.store.observePage(f.scan, "dir-1", "page-1");
+  f.store.finishDirectory(f.scan, "dir-1");
+  expect(f.store.version()).toBe(v0);
+
+  // 检查点归零、修改操作状态或文件状态迁移仍正常递增 version。
+  f.store.checkpoint("account-a", f.file.id, 0n, "b".repeat(64));
+  const v1 = f.store.version();
+  expect(v1).not.toBe(v0);
+  f.store.updateOperation("account-a", op, { status: "submitted", taskId: "task-1" });
+  const v2 = f.store.version();
+  expect(v2).not.toBe(v1);
+  f.store.transition("account-a", f.file.id, "verifying");
+  expect(f.store.version()).not.toBe(v2);
+});
+
 

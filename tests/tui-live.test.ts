@@ -6,6 +6,7 @@ import { Store } from "../src/state/store";
 import type { RuntimeEvent } from "../src/runtime/engine";
 import type { SessionCommand } from "../src/runtime/session";
 import { LiveController } from "../src/tui/live";
+import { markUserInput, resetUserInput } from "../src/tui/input-activity";
 import { directoryCommand, openDirectory } from "../src/tui/open-directory";
 
 async function fixture(options: Partial<ConstructorParameters<typeof LiveController>[0]> = {}) {
@@ -236,4 +237,51 @@ test("已完成文件存在性巡检周期可与本地剩余空间周期解耦",
     f.emit({ type: "completed", id: f.file.id }); await Bun.sleep(20);
     expect(statCalls).toBe(2);
   } finally { await f.close(); }
+});
+
+test("多已完成文件场景下，单个 completed 事件仅增量检查该文件目标而不全量 stat", async () => {
+  const checked: string[] = [];
+  const f = await fixture({ localMs: 60_000, presenceMs: 60_000, flushMs: 0, exists: async path => { checked.push(path); return true; } });
+  try {
+    const scan = f.store.claimScan("account", f.share.id)!;
+    const f2 = f.store.mergeFile(scan, { sourceId: "s2", gcid: "b".repeat(40), size: 1000n, relativePath: JSON.stringify([{ id: "s2", name: "episode02.mkv" }]) });
+    const f3 = f.store.mergeFile(scan, { sourceId: "s3", gcid: "c".repeat(40), size: 1000n, relativePath: JSON.stringify([{ id: "s3", name: "episode03.mkv" }]) });
+    for (const [item, name] of [[f.file, "episode01.mkv"], [f2, "episode02.mkv"], [f3, "episode03.mkv"]] as const) {
+      const target = join(f.root, name); await writeFile(target, "x");
+      f.store.allocateDelivery("account", item.id, join(f.root, `${name}.part`), target);
+      f.store.bindTemporary("account", item.id, { volume: "volume", file: `id-${name}` });
+      for (const state of ["ready", "downloading", "verifying"] as const) f.store.transition("account", item.id, state);
+      f.store.planPublication("account", item.id, { parent: "p", name, tempParent: "t", tempName: `${name}.part`, baseName: name }, target, "a".repeat(64));
+      f.store.completePublication("account", item.id, { volume: "volume", file: `id-${name}` }, "a".repeat(64));
+    }
+    f.live.start(); await Bun.sleep(30);
+    expect(checked).toHaveLength(3);
+    checked.length = 0;
+    // 单个完成事件只检查 f3，不再重复 stat f1 与 f2。
+    f.emit({ type: "completed", id: f3.id }); await Bun.sleep(30);
+    expect(checked).toEqual([join(f.root, "episode03.mkv")]);
+  } finally { await f.close(); }
+});
+
+test("用户输入活跃期间默认节流短暂让出纯进度刷屏，命令仍立即刷出", async () => {
+  const f = await fixture({ snapshotMs: 60_000, quotaMs: 60_000, localMs: 60_000, presenceMs: 60_000 });
+  try {
+    let notified = 0;
+    f.live.start(); await Bun.sleep(40);
+    f.live.subscribe(() => { notified++; });
+    // 模拟刚按下方向键：纯进度事件应被推迟到冷却后，不立即抢占刷新。
+    markUserInput();
+    f.emit({ type: "progress", id: f.file.id, bytes: 300n, size: 1000n });
+    await Bun.sleep(60);
+    expect(notified).toBe(0);
+    // 用户命令不受输入冷却推迟，立即刷出。
+    await f.live.command({ kind: "setClipboardWatch", enabled: false });
+    expect(notified).toBeGreaterThanOrEqual(1);
+    const afterCmd = notified;
+    markUserInput();
+    f.emit({ type: "progress", id: f.file.id, bytes: 600n, size: 1000n });
+    await Bun.sleep(400);
+    expect(notified).toBeGreaterThan(afterCmd);
+    expect(f.live.snapshot().progress[f.file.id]?.bytes).toBe(600n);
+  } finally { resetUserInput(); await f.close(); }
 });

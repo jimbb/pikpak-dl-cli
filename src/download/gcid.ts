@@ -52,3 +52,18 @@ export class ContentHasher {
     return { gcid: this.aggregate.digest("hex"), sha256: this.localHash.digest("hex") };
   }
 }
+
+const HASH_YIELD_SLICE = 512 * 1024;
+export const yieldEventLoop = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
+// 按 512 KiB 分片喂入哈希器并在片间经 setImmediate 让出事件循环，避免单次大块校验长时间阻塞终端输入。
+export async function updateHashYielding(target: { update(chunk: Uint8Array): unknown }, data: Uint8Array): Promise<void> {
+  if (data.byteLength <= HASH_YIELD_SLICE) {
+    target.update(data);
+    return;
+  }
+  for (let offset = 0; offset < data.byteLength; offset += HASH_YIELD_SLICE) {
+    if (offset > 0) await yieldEventLoop();
+    target.update(data.subarray(offset, Math.min(data.byteLength, offset + HASH_YIELD_SLICE)));
+  }
+}

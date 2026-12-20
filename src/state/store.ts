@@ -125,6 +125,10 @@ export class Store {
     if (result.changes > 0) this.writes++;
     return result;
   }
+  // 内部高频写入（下载中检查点、操作轮询负载与扫描游标表）：照常持久化，但不递增界面视图版本。
+  private silentRun(sql: string, ...bindings: SQLQueryBindings[]) {
+    return this.db.query(sql).run(...bindings);
+  }
   // 轻量变更版本：结合本实例写入计数与 SQLite data_version，供界面在无写入时跳过整库快照重建。
   version(): string { return `${this.writes}:${this.scalar("PRAGMA data_version")}`; }
 
@@ -332,7 +336,7 @@ export class Store {
   }
   queueDirectory(scan: Scan, remoteId: string, path: SourceComponent[]): void {
     this.activeScan(scan);
-    this.run("INSERT OR IGNORE INTO scan_directories(scan_id,remote_id,path_json) VALUES(?,?,?)", scan.id, remoteId, JSON.stringify(path));
+    this.silentRun("INSERT OR IGNORE INTO scan_directories(scan_id,remote_id,path_json) VALUES(?,?,?)", scan.id, remoteId, JSON.stringify(path));
   }
   nextDirectory(scan: Scan): { remoteId: string; path: SourceComponent[] } | null {
     this.activeScan(scan);
@@ -341,16 +345,16 @@ export class Store {
   }
   startDirectory(scan: Scan, remoteId: string): void {
     this.activeScan(scan);
-    this.run("DELETE FROM scan_pages WHERE scan_id=? AND directory_id=?", scan.id, remoteId);
+    this.silentRun("DELETE FROM scan_pages WHERE scan_id=? AND directory_id=?", scan.id, remoteId);
   }
   observePage(scan: Scan, directoryId: string, page: string): boolean {
     this.activeScan(scan);
     const hash = createHash("sha256").update(page).digest("hex");
-    return this.run("INSERT OR IGNORE INTO scan_pages VALUES(?,?,?)", scan.id, directoryId, hash).changes === 1;
+    return this.silentRun("INSERT OR IGNORE INTO scan_pages VALUES(?,?,?)", scan.id, directoryId, hash).changes === 1;
   }
   finishDirectory(scan: Scan, directoryId: string): void {
     this.activeScan(scan);
-    this.run("UPDATE scan_directories SET done=1 WHERE scan_id=? AND remote_id=?", scan.id, directoryId);
+    this.silentRun("UPDATE scan_directories SET done=1 WHERE scan_id=? AND remote_id=?", scan.id, directoryId);
   }
   scanIssue(scan: Scan, sourceId: string, reason: string): void {
     this.activeScan(scan);
@@ -447,8 +451,9 @@ export class Store {
   }
   updateOperation(accountId: string, id: string, patch: { status?: Operation["status"]; taskId?: string; resultId?: string; payload?: OperationPayload }): Operation {
     const old = this.operation(accountId, id);
-    this.run("UPDATE operations SET status=?,task_id=?,result_id=?,payload_json=? WHERE id=?", patch.status ?? old.status, patch.taskId ?? old.taskId,
-      patch.resultId ?? old.resultId, JSON.stringify({ ...old.payload, ...patch.payload }), id);
+    const payloadOnly = patch.status === undefined && patch.taskId === undefined && patch.resultId === undefined;
+    (payloadOnly ? this.silentRun : this.run).call(this, "UPDATE operations SET status=?,task_id=?,result_id=?,payload_json=? WHERE id=?",
+      patch.status ?? old.status, patch.taskId ?? old.taskId, patch.resultId ?? old.resultId, JSON.stringify({ ...old.payload, ...patch.payload }), id);
     return this.operation(accountId, id);
   }
   taskAlreadyRecorded(accountId: string, taskId: string, exceptOperation: string): boolean {
@@ -711,8 +716,14 @@ export class Store {
       || bytes < 0n || bytes > file.size || !/^[a-f0-9]{64}$/.test(prefixSha256)
       || (ranges !== undefined && !rangesValid(ranges, bytes, file.size))) throw new AppError("invalid_input");
     const json = ranges === undefined ? this.keptMode(delivery?.ranges ?? null) : serializeRanges(ranges);
-    if (this.run("UPDATE deliveries SET checkpoint=?,prefix_sha256=?,ranges_json=? WHERE file_id=? AND account_id=? AND completed_at IS NULL",
-      bytes.toString(), prefixSha256, json, fileId, accountId).changes !== 1) throw new AppError("invalid_transition");
+    // 下载中推进断点时界面已由实时进度事件驱动；静默写入避免 500 ms 周期轮询整库重查与重建大列表。
+    const silent = file.state === "downloading" && bytes > 0n;
+    const result = (silent ? this.silentRun : this.run).call(
+      this,
+      "UPDATE deliveries SET checkpoint=?,prefix_sha256=?,ranges_json=? WHERE file_id=? AND account_id=? AND completed_at IS NULL",
+      bytes.toString(), prefixSha256, json, fileId, accountId,
+    );
+    if (result.changes !== 1) throw new AppError("invalid_transition");
   }
   private keptMode(ranges: RangeCheckpoint | null): string | null {
     return ranges?.mode === "sequential" ? serializeRanges({ mode: "sequential", chunk: CHUNK_SIZE, ranges: [] }) : null;

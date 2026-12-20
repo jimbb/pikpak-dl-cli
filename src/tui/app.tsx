@@ -3,7 +3,8 @@ import { Text, useInput, usePaste, useWindowSize } from "ink";
 import type { TuiController } from "./controller";
 import { createTheme, type Theme } from "./theme";
 import { buildRows, explain, followTargetKey, listViewport, needsPassCode, nextAttentionTarget, nextIncompleteKey, selectable, TASK_FILTERS, type Row, type TaskFilter } from "./view-model";
-import { MainPanel, MIN_COLUMNS, MIN_ROWS, panelLayout, type FileProgressMeta, type Size } from "./main-panel";
+import { MainPanel, MIN_COLUMNS, MIN_ROWS, panelLayout, viewportSize, type FileProgressMeta, type Size } from "./main-panel";
+import { markUserInput, resetUserInput } from "./input-activity";
 import { AccountPage, CONFIRM_LINES, ConfirmDialog, DetailPage, PASS_CODE_LINES, PASTE_BOX_LINES, PassCodeBox, PasteBox, SETTINGS_ITEMS, SettingsPage } from "./pages";
 import { MAX_CONNECTIONS } from "../download/connections";
 import { MAX_ACTIVE_FILES } from "../runtime/active-files";
@@ -30,8 +31,9 @@ type Screen = { kind: "main" } | { kind: "detail"; fileId: string } | { kind: "s
 export type AccountAction = "logout" | "reauthorize";
 export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onAccount }: { controller: TuiController; theme?: Theme; size?: Size; onAccount?: (action: AccountAction) => void }) {
   const windowSize = useWindowSize();
-  const size = fixedSize ?? windowSize;
+  const size = fixedSize ?? viewportSize(windowSize);
   const snapshot = useSyncExternalStore(controller.subscribe, controller.snapshot);
+  useEffect(() => () => resetUserInput(), []);
   const [screen, setScreen] = useState<Screen>({ kind: "main" });
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const offsetRef = useRef(0);
@@ -75,6 +77,9 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   // 分组行不可选中：默认选第一个文件，没有文件时选第一个分享。
   const found = selectedKey !== null ? (keyToIndex.get(selectedKey) ?? -1) : -1;
   const selected = found >= 0 ? found : firstFileIndex >= 0 ? firstFileIndex : Math.max(0, firstSelectableIndex);
+  // 同步追踪最新选中索引：单次 stdin 读取块内连按多次方向键/翻页键时累计步进，避免闭包滞后丢键。
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const current = rows[selected];
   const row = selectable(current) ? current : undefined;
   // 只要队列暂停或存在单项暂停，P 就是“全部开始”。
@@ -84,9 +89,11 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     : item.file.paused || !!shareById.get(item.shareId)?.paused;
   const overlayLines = screen.kind === "confirm" || screen.kind === "quit" ? CONFIRM_LINES : screen.kind === "paste" ? PASTE_BOX_LINES : screen.kind === "passCode" ? PASS_CODE_LINES : 0;
   const { listHeight } = panelLayout(size, snapshot, overlayLines, logExpanded);
+  // followTargetKey 只检查 file.id 是否处于活跃进度键集合内，不依赖实时 bytes/rate，避免每次进度 tick 扫描全表。
+  const progressKeys = Object.keys(snapshot.progress).sort().join("\0");
   const activeTarget = useMemo(
     () => followTargetKey(rows, snapshot.progress, { userPaused: snapshot.userPaused, systemPause: snapshot.systemPause, stopping: snapshot.stopping }),
-    [rows, snapshot.progress, snapshot.userPaused, snapshot.systemPause, snapshot.stopping],
+    [rows, progressKeys, snapshot.userPaused, snapshot.systemPause, snapshot.stopping],
   );
   const activeProgressing = activeTarget?.startsWith("f:") ? activeTarget.slice(2) in snapshot.progress : false;
   const prevFollowRef = useRef({ key: activeTarget, progressing: activeProgressing });
@@ -117,12 +124,15 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   const viewport = listViewport(rows, offsetRef.current, selected, listHeight, lookahead, keyToIndex);
   offsetRef.current = viewport.offset;
 
-  // 跳过分组行：先按移动方向找，到头后反向找；手动导航时自动暂停跟随。
+  // 跳过分组行：先按移动方向找，到头后反向找；手动导航时自动暂停跟随并同步更新 selectedRef。
   const select = (index: number, step: 1 | -1) => {
     if (autoScroll) setAutoScroll(false);
     const start = Math.min(Math.max(index, 0), rows.length - 1);
     for (const direction of [step, -step]) {
-      for (let at = start; at >= 0 && at < rows.length; at += direction) { const target = rows[at]; if (selectable(target)) { setSelectedKey(target.key); return; } }
+      for (let at = start; at >= 0 && at < rows.length; at += direction) {
+        const target = rows[at];
+        if (selectable(target)) { selectedRef.current = at; setSelectedKey(target.key); return; }
+      }
     }
   };
   const run = async (command: Parameters<TuiController["command"]>[0]) => {
@@ -166,8 +176,9 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   };
 
   const quit = () => { setScreen({ kind: "main" }); controller.stop(); };
-  // Ctrl+C 与 q 一样先确认；确认框中再按 Ctrl+C 视为确认，停止期间再按立即退出。
+  // 记录任意按键活跃时间（供后台动画与纯进度刷屏让出），并处理 Ctrl+C 确认退出。
   useInput((input, key) => {
+    markUserInput();
     if (!(key.ctrl && input === "c")) return;
     if (snapshot.stopping) controller.forceExit();
     else if (screen.kind === "quit") quit();
@@ -176,39 +187,41 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
 
   useInput((input, key) => {
     if (key.ctrl || snapshot.stopping) return;
-    if (key.upArrow) select(selected - 1, -1);
-    else if (key.downArrow) select(selected + 1, 1);
-    else if (key.pageUp) select(selected - viewport.bodyHeight, -1);
-    else if (key.pageDown) select(selected + viewport.bodyHeight, 1);
-    else if (key.leftArrow && row) {
+    const activeItem = rows[selectedRef.current];
+    const activeRow = selectable(activeItem) ? activeItem : row;
+    if (key.upArrow) select(selectedRef.current - 1, -1);
+    else if (key.downArrow) select(selectedRef.current + 1, 1);
+    else if (key.pageUp) select(selectedRef.current - viewport.bodyHeight, -1);
+    else if (key.pageDown) select(selectedRef.current + viewport.bodyHeight, 1);
+    else if (key.leftArrow && activeRow) {
       if (autoScroll) setAutoScroll(false);
-      const shareId = row.kind === "share" ? row.share.id : row.shareId;
+      const shareId = activeRow.kind === "share" ? activeRow.share.id : activeRow.shareId;
       setExpanded(value => ({ ...value, [shareId]: false })); setSelectedKey(`s:${shareId}`);
-    } else if (key.rightArrow && row?.kind === "share") setExpanded(value => ({ ...value, [row.share.id]: true }));
-    else if (key.return && row) {
+    } else if (key.rightArrow && activeRow?.kind === "share") setExpanded(value => ({ ...value, [activeRow.share.id]: true }));
+    else if (key.return && activeRow) {
       // 等待提取码的分享按 Enter 补填提取码，其他分享展开或折叠。
-      if (row.kind === "share" && needsPassCode(row.share)) {
-        setDraft(""); setPasteMessage(null); setScreen({ kind: "passCode", shareId: row.share.id, title: t().quote(row.share.title ?? row.share.id) });
-      } else if (row.kind === "share") setExpanded(value => ({ ...value, [row.share.id]: !row.expanded }));
-      else setScreen({ kind: "detail", fileId: row.file.id });
-    } else if (input === "r" && row) void run({ kind: "retry", id: row.kind === "share" ? row.share.id : row.file.id });
+      if (activeRow.kind === "share" && needsPassCode(activeRow.share)) {
+        setDraft(""); setPasteMessage(null); setScreen({ kind: "passCode", shareId: activeRow.share.id, title: t().quote(activeRow.share.title ?? activeRow.share.id) });
+      } else if (activeRow.kind === "share") setExpanded(value => ({ ...value, [activeRow.share.id]: !activeRow.expanded }));
+      else setScreen({ kind: "detail", fileId: activeRow.file.id });
+    } else if (input === "r" && activeRow) void run({ kind: "retry", id: activeRow.kind === "share" ? activeRow.share.id : activeRow.file.id });
     else if (input === "R") void run({ kind: "retryAll" });
-    else if (input === "c") askCancel(row, { kind: "main" });
-    else if (input === "x") askRelease(row, { kind: "main" });
+    else if (input === "c") askCancel(activeRow, { kind: "main" });
+    else if (input === "x") askRelease(activeRow, { kind: "main" });
     else if (input === "X") askReleaseAll();
-    else if (input === "p" && row) {
+    else if (input === "p" && activeRow) {
       // 选中项暂停或继续；文件自己未暂停但所属分享暂停时，继续该分享。
-      const share = shareById.get(row.kind === "share" ? row.share.id : row.shareId);
-      const target = row.kind === "share" ? row.share.id : row.file.paused || !share?.paused ? row.file.id : share.id;
-      void run(selectedPaused(row) ? { kind: "resumeTask", id: target } : { kind: "pauseTask", id: target });
+      const share = shareById.get(activeRow.kind === "share" ? activeRow.share.id : activeRow.shareId);
+      const target = activeRow.kind === "share" ? activeRow.share.id : activeRow.file.paused || !share?.paused ? activeRow.file.id : share.id;
+      void run(selectedPaused(activeRow) ? { kind: "resumeTask", id: target } : { kind: "pauseTask", id: target });
     } else if (input === "P") void run(anyPaused ? { kind: "startAll" } : { kind: "pauseQueue" });
-    else if (input === "o") void open(row);
+    else if (input === "o") void open(activeRow);
     else if (input === "a") { setDraft(""); setPasteMessage(null); setScreen({ kind: "paste" }); }
     else if (input === "v") {
       setFilter(value => TASK_FILTERS[(TASK_FILTERS.indexOf(value) + 1) % TASK_FILTERS.length]!);
     }
     else if (input === "e") {
-      const target = nextAttentionTarget(snapshot.shares, snapshot.files, row?.key ?? selectedKey);
+      const target = nextAttentionTarget(snapshot.shares, snapshot.files, activeRow?.key ?? selectedKey);
       if (!target) {
         controller.note({ icon: "●", tone: "muted", text: t().events.noAttention });
       } else {

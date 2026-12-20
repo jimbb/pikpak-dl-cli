@@ -1,8 +1,8 @@
 import { Box, Text } from "ink";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import type { Theme, Tone } from "./theme";
-import type { TuiSnapshot } from "./controller";
-import { formatBytes, formatDuration, formatSpeed, truncateMiddle } from "./format";
+import type { Progress, TuiSnapshot } from "./controller";
+import { displayWidth, formatBytes, formatDuration, formatSpeed, padEndWidth, truncateMiddle } from "./format";
 import { explain, locationMark, needsPassCode, shareLocation, shareScanning, type ListRow, type Location, type Row, type ShareCounts, type TaskFilter } from "./view-model";
 import { Banners, Bar, Header, Keys, Rule, SpinnerGlyph, bannerLines, boxHighlight, creditLabel, textHighlight } from "./parts";
 import { t } from "../i18n";
@@ -11,6 +11,11 @@ import { scanBlockingPauses } from "../state/model";
 export type Size = { columns: number; rows: number };
 export const MIN_COLUMNS = 60, MIN_ROWS = 15;
 const EVENT_LINES = 3;
+// Windows 控制台写满视口末行时会触发额外卷屏，导致 Ink 强制每帧全屏清屏并绕过 incrementalRendering；
+// 视口高度大于最小高度时留出 1 行底边距，让 Windows 正常走增量行级刷新，大幅降低按键重绘开销。
+export function viewportSize(size: Size, platform: NodeJS.Platform = process.platform): Size {
+  return platform === "win32" && size.rows > MIN_ROWS ? { columns: size.columns, rows: size.rows - 1 } : size;
+}
 // 标题、横幅、三条分隔线、事件区与按键提示之外的高度留给列表；覆盖层（确认框、粘贴框）占用列表底部。
 // 事件区折叠时最多 3 行，展开时最多半个窗口高（improve-intake-feedback-and-cleanup 决策 7），
 // 且不超过覆盖层与至少一行列表之外剩下的高度：展开后再打开确认框或粘贴框，整体仍放得进窗口。
@@ -53,9 +58,8 @@ function CountsText({ counts, theme, scanning, failure, passCode, cancelled, pau
   );
 }
 
-function FileStatus({ row, snapshot, theme, selected }: { row: Extract<Row, { kind: "file" }>; snapshot: TuiSnapshot; theme: Theme; selected: boolean }) {
+function FileStatus({ row, progress, theme, selected }: { row: Extract<Row, { kind: "file" }>; progress: Progress | undefined; theme: Theme; selected: boolean }) {
   const paint = (tone: Tone) => theme.paint(tone, selected);
-  const progress = snapshot.progress[row.file.id];
   const bytes = progress?.bytes ?? row.file.checkpoint, size = row.file.size;
   const percent = size > 0n ? Number(bytes * 100n / size) : 100;
   if (row.look.label === t().looks.paused) {
@@ -81,14 +85,18 @@ function FileStatus({ row, snapshot, theme, selected }: { row: Extract<Row, { ki
       </Text>
     );
   }
-  return <Text {...paint(row.look.tone)} wrap="truncate-end">{row.look.label}</Text>;
+  return <Text {...paint(row.look.tone)}>{row.look.label}</Text>;
 }
 
 export type FileProgressMeta = { shareId: string; checkpoint: bigint; size: bigint };
 export type ShareProgressSummary = { extraBytes: bigint; rate: number };
 
-// animate 为 true 时，正在执行的文件与扫描中的分享由叶子组件独立订阅 120 ms 旋转帧，避免整屏重绘。
-export function RowLine({ row, selected, snapshot, theme, columns, animate = false, shareProgress }: { row: ListRow; selected: boolean; snapshot: TuiSnapshot; theme: Theme; columns: number; animate?: boolean; shareProgress?: ShareProgressSummary | undefined }) {
+// 扁平化单行布局（1 Box + 1 Text）并经 React.memo 按行隔离：方向键移动仅重渲染 2 行，进度 tick 仅重渲染活跃行；
+// animate 为 true 时，正在执行的文件与扫描中的分享由叶子组件独立订阅 200 ms 旋转帧，避免整屏重绘。
+export const RowLine = memo(function RowLine({ row, selected, snapshot, progress, theme, columns, animate = false, shareExtraBytes = 0n, shareRate = 0, shareProgress }: {
+  row: ListRow; selected: boolean; snapshot?: TuiSnapshot | undefined; progress?: Progress | undefined; theme: Theme; columns: number; animate?: boolean;
+  shareExtraBytes?: bigint | undefined; shareRate?: number | undefined; shareProgress?: ShareProgressSummary | undefined;
+}) {
   if (row.kind === "group") {
     // 分组行：青色粗线夹住的本地下载目录，后接分享数；分享行比它缩进一级。路径过长时从中间省略。
     return (
@@ -99,37 +107,42 @@ export function RowLine({ row, selected, snapshot, theme, columns, animate = fal
     );
   }
   if (row.kind === "share") {
-    const extra = shareProgress?.extraBytes ?? 0n;
+    const extra = shareProgress?.extraBytes ?? shareExtraBytes;
+    const rate = shareProgress?.rate ?? shareRate;
     const remaining = row.counts.remainingBytes > extra ? row.counts.remainingBytes - extra : 0n;
     return (
       <Box {...boxHighlight(theme.selection, selected)}>
-        <Box flexShrink={1}>
-          <Text wrap="truncate-end">
-            <Text {...theme.paint("muted", selected)}>{row.expanded ? "  ▼ " : "  ▶ "}</Text>
-            <LocationMark location={shareLocation(row.counts)} theme={theme} selected={selected} />
-            <Text {...theme.paint("strong", selected)} bold {...textHighlight(theme.selection, selected)}>{t().quote(row.share.title ?? row.share.id)}</Text>
-            <CountsText counts={row.counts} theme={theme} scanning={shareScanning(row.share)} cancelled={row.share.cancelled} paused={row.share.paused} selected={selected} animate={animate}
-              remaining={remaining} rate={shareProgress?.rate ?? 0}
-              failure={row.share.scanStatus === "failed" && !row.share.cancelled ? explain(row.share.lastError ?? "scan_failed").reason : null} passCode={needsPassCode(row.share)} />
-          </Text>
-        </Box>
-        <Box flexGrow={1} />
+        <Text wrap="truncate-end">
+          <Text {...theme.paint("muted", selected)}>{row.expanded ? "  ▼ " : "  ▶ "}</Text>
+          <LocationMark location={shareLocation(row.counts)} theme={theme} selected={selected} />
+          <Text {...theme.paint("strong", selected)} bold {...textHighlight(theme.selection, selected)}>{t().quote(row.share.title ?? row.share.id)}</Text>
+          <CountsText counts={row.counts} theme={theme} scanning={shareScanning(row.share)} cancelled={row.share.cancelled} paused={row.share.paused} selected={selected} animate={animate}
+            remaining={remaining} rate={rate}
+            failure={row.share.scanStatus === "failed" && !row.share.cancelled ? explain(row.share.lastError ?? "scan_failed").reason : null} passCode={needsPassCode(row.share)} />
+        </Text>
       </Box>
     );
   }
   const nameWidth = nameWidthFor(columns);
+  const effectiveProgress = progress ?? snapshot?.progress[row.file.id];
+  const displayName = truncateMiddle(row.path, nameWidth);
+  const nameGap = Math.max(1, nameWidth - displayWidth(displayName) + 1);
+  const sizeText = padEndWidth(formatBytes(row.file.size), 9);
   return (
     <Box {...boxHighlight(theme.selection, selected)}>
-      {/* 定宽列不收缩：状态说明再长也只在自己的列内截断，缩进与名称不会被挤成两行。 */}
-      <Box flexShrink={0}><Text {...theme.paint("key", selected)} bold>{selected ? "    > " : "      "}</Text></Box>
-      <Box width={3} flexShrink={0}><Text {...theme.paint(row.look.tone, selected)}>{row.look.active && animate ? <SpinnerGlyph /> : row.look.icon}</Text></Box>
-      <Box flexShrink={0}><LocationMark location={row.location} theme={theme} selected={selected} /></Box>
-      <Box width={nameWidth} marginRight={1} flexShrink={0}><Text {...theme.paint("text", selected)} bold={selected} {...textHighlight(theme.selection, selected)}>{truncateMiddle(row.path, nameWidth)}</Text></Box>
-      <Box width={8} marginRight={1} flexShrink={0}><Text {...theme.paint("muted", selected)}>{formatBytes(row.file.size)}</Text></Box>
-      <Box flexShrink={1} flexGrow={1}><FileStatus row={row} snapshot={snapshot} theme={theme} selected={selected} /></Box>
+      {/* 按显示宽度补齐各定宽列并单行截断，免去每行 7 层 Yoga Box 嵌套开销。 */}
+      <Text wrap="truncate-end">
+        <Text {...theme.paint("key", selected)} bold>{selected ? "    > " : "      "}</Text>
+        <Text {...theme.paint(row.look.tone, selected)}>{row.look.active && animate ? <SpinnerGlyph suffix="  " /> : padEndWidth(row.look.icon, 3)}</Text>
+        <LocationMark location={row.location} theme={theme} selected={selected} />
+        <Text {...theme.paint("text", selected)} bold={selected} {...textHighlight(theme.selection, selected)}>{displayName}</Text>
+        {" ".repeat(nameGap)}
+        <Text {...theme.paint("muted", selected)}>{sizeText}</Text>
+        <FileStatus row={row} progress={effectiveProgress} theme={theme} selected={selected} />
+      </Text>
     </Box>
   );
-}
+});
 
 const clock = (at: number) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
 // logHint：在事件区上方的分隔线右侧提示 v 筛选、f 自动跟随状态与 l 展开或收起事件区（只在主面板可用时显示）；按键提示行已没有空间。
@@ -170,10 +183,16 @@ export function MainPanel({ snapshot, rows, selected, offset, pinned = null, siz
         {rows.length === 0
           ? <Text {...theme.paint("muted")}>{emptyText}</Text>
           : <>
-              {showPinned && <RowLine key={`pin:${pinned.key}`} row={pinned} selected={false} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(pinned)} shareProgress={shareProgress.get(pinned.share.id)} />}
-              {visible.map((row, index) =>
-                <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(row)}
-                  {...(row.kind === "share" ? { shareProgress: shareProgress.get(row.share.id) } : {})} />)}
+              {showPinned && (() => {
+                const sp = shareProgress.get(pinned.share.id);
+                return <RowLine key={`pin:${pinned.key}`} row={pinned} selected={false} theme={theme} columns={size.columns} animate={moving(pinned)} shareExtraBytes={sp?.extraBytes ?? 0n} shareRate={sp?.rate ?? 0} />;
+              })()}
+              {visible.map((row, index) => {
+                const sp = row.kind === "share" ? shareProgress.get(row.share.id) : undefined;
+                return <RowLine key={row.key} row={row} selected={offset + index === selected} theme={theme} columns={size.columns} animate={moving(row)}
+                  {...(row.kind === "file" ? { progress: snapshot.progress[row.file.id] } : {})}
+                  {...(row.kind === "share" ? { shareExtraBytes: sp?.extraBytes ?? 0n, shareRate: sp?.rate ?? 0 } : {})} />;
+              })}
             </>}
       </Box>
       {overlay}

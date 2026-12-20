@@ -15,6 +15,7 @@ import { tierCap, type Tier } from "../pikpak/tier";
 import { configuredLanguage } from "../i18n/language";
 import { configuredExistingFiles } from "../download/existing-files";
 import { configuredAutoRelease } from "../runtime/auto-release";
+import { inputCooldownRemaining, userInputActive } from "./input-activity";
 import { t } from "../i18n";
 
 export type LiveOptions = {
@@ -143,8 +144,12 @@ export class LiveController implements TuiController {
       this.activatedAt = this.now();
       try { this.options.activate?.(); } catch { /* 前置窗口只是提示，失败不影响接收。 */ }
     }
-    // 文件完成发布后本地剩余空间随之变化，立即刷新，不等下一个周期。
-    if (event.type === "completed") { void this.refreshLocal(); void this.refreshPresence(); }
+    // 文件完成发布后本地剩余空间随之变化，立即刷新；只增量检查刚完成的目标文件，避免大列表下每次完成全量 stat。
+    if (event.type === "completed") {
+      void this.refreshLocal();
+      if (event.id) void this.refreshFilePresence(event.id);
+      else void this.refreshPresence();
+    }
     const line = describeEvent(event, { share: id => this.shareTitle(id), file: id => this.fileTitle(id) });
     if (line) this.log(line);
     this.schedule(true);
@@ -178,6 +183,18 @@ export class LiveController implements TuiController {
       if (next.size !== this.missing.size || [...next].some(id => !this.missing.has(id))) { this.missing = next; this.syncMemory(); }
     } catch { /* 任务库不可读时保留上次结果。 */ }
     finally { this.checking = false; }
+  }
+  private async refreshFilePresence(fileId: string): Promise<void> {
+    const targetPath = this.targetPath(fileId);
+    if (!targetPath) return;
+    try {
+      const exists = this.options.exists ?? pathExists;
+      const present = await exists(targetPath);
+      if (present === null) return;
+      const had = this.missing.has(fileId);
+      if (!present && !had) { this.missing = new Set([...this.missing, fileId]); this.syncMemory(); }
+      else if (present && had) { const next = new Set(this.missing); next.delete(fileId); this.missing = next; this.syncMemory(); }
+    } catch { /* 任务库不可读时保留上次结果。 */ }
   }
 
   private readDb(): DbSlice {
@@ -228,19 +245,31 @@ export class LiveController implements TuiController {
     try { this.current = this.build(false); } catch { return; }
     this.schedule(false);
   }
-  // 合并通知：在 flushMs 窗口内不再提前重建快照，真正刷出时才构建并通知界面。
+  // 合并通知：在节流窗口内不再提前重建快照，真正刷出时才构建并通知界面。
+  // 默认节流下纯进度按 250 ms 对齐引擎节拍（并在连续按键期间短暂让出），任务库状态变更按 100 ms 快速刷出。
   private schedule(dbChanged: boolean, immediate = false): void {
+    const wasDirty = this.dbDirty;
     if (dbChanged) this.dbDirty = true;
     if (immediate) {
       if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null; }
-      this.flush(); return;
+      this.flush(true); return;
     }
-    if (this.flushTimer) return;
-    const wait = (this.options.flushMs ?? 100) - (this.now() - this.lastFlush);
-    if (wait <= 0) { this.flush(); return; }
-    this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(); }, wait);
+    if (this.flushTimer) {
+      if (!wasDirty && dbChanged && this.options.flushMs === undefined) {
+        clearTimeout(this.flushTimer); this.flushTimer = null;
+      } else return;
+    }
+    const interval = this.options.flushMs ?? (this.dbDirty ? 100 : 250);
+    const wait = interval - (this.now() - this.lastFlush);
+    if (wait <= 0) { this.flush(false); return; }
+    this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(false); }, wait);
   }
-  private flush(): void {
+  private flush(immediate: boolean): void {
+    if (!immediate && !this.dbDirty && this.options.flushMs === undefined && userInputActive()) {
+      const delay = Math.max(10, Math.ceil(inputCooldownRemaining()));
+      this.flushTimer = setTimeout(() => { this.flushTimer = null; this.flush(false); }, delay);
+      return;
+    }
     const checkDb = this.dbDirty;
     this.dbDirty = false;
     try { this.current = this.build(checkDb); } catch { return; }

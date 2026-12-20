@@ -25,6 +25,11 @@ const truncateCache = new Map<string, string>();
 const pathCache = new Map<string, string>();
 
 export const displayWidth = (text: string): number => Bun.stringWidth(text);
+// 按终端显示宽度在右侧补空格，用于单行扁平渲染时对齐中文、日文与双宽符号列。
+export function padEndWidth(text: string, width: number): string {
+  const gap = width - displayWidth(text);
+  return gap > 0 ? text + " ".repeat(gap) : text;
+}
 // 按终端显示宽度从中间省略；以字素为单位切分，中文、表情和组合字符不会被截成半个。
 export function truncateMiddle(text: string, width: number): string {
   if (width <= 0) return "";

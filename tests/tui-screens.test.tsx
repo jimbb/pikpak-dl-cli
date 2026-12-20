@@ -2,8 +2,9 @@ import { afterEach, expect, test } from "bun:test";
 import { render } from "ink-testing-library";
 import { TuiApp, type AccountAction } from "../src/tui/app";
 import { createTheme, type Theme, type Tone } from "../src/tui/theme";
-import { displayWidth } from "../src/tui/format";
-import { RowLine, type Size } from "../src/tui/main-panel";
+import { displayWidth, padEndWidth } from "../src/tui/format";
+import { MIN_ROWS, RowLine, viewportSize, type Size } from "../src/tui/main-panel";
+import { markUserInput, resetUserInput } from "../src/tui/input-activity";
 import { Rule, SPINNER, creditLabel } from "../src/tui/parts";
 import { buildRows } from "../src/tui/view-model";
 import { about } from "../src/about";
@@ -792,4 +793,54 @@ test("分享行显示剩余体积与预计时间；v 循环筛选、e 跳转失�
   expect(controller.commands.at(-1)).toEqual({ kind: "setAutoRelease", enabled: true });
   controller.update({ autoRelease: true }); await settle();
   expect(frame()).toMatch(/> 自动释放副本\s+◀ ● 开 ▶/);
+});
+
+test("单次输入块内连按多次方向键不丢失步进；Windows 视口高度留出 1 行启用增量刷新", async () => {
+  expect(viewportSize({ columns: 120, rows: 30 }, "win32")).toEqual({ columns: 120, rows: 29 });
+  expect(viewportSize({ columns: 120, rows: MIN_ROWS }, "win32")).toEqual({ columns: 120, rows: MIN_ROWS });
+  expect(viewportSize({ columns: 120, rows: 30 }, "linux")).toEqual({ columns: 120, rows: 30 });
+  expect(viewportSize({ columns: 120, rows: 30 }, "darwin")).toEqual({ columns: 120, rows: 30 });
+  expect(displayWidth(padEndWidth("⌛", 3))).toBe(3);
+  expect(displayWidth(padEndWidth("·", 3))).toBe(3);
+
+  const manyFiles = Array.from({ length: 12 }, (_, i) => ({
+    id: `f_${i + 1}`, shareId: "s_1", relativePath: `ep_${String(i + 1).padStart(2, "0")}.mkv`,
+    size: 100_000_000n, state: "discovered" as const, retries: 0n, cancelled: false, lastError: null, checkpoint: 0n, copyState: null, paused: false,
+  }));
+  const controller = new FakeController({
+    ...mockSnapshot(),
+    shares: [share("s_1", "连按测试", "running")],
+    files: { s_1: manyFiles },
+    progress: {},
+  });
+  const app = render(<TuiApp controller={controller} theme={createTheme({ NO_COLOR: "1" })} size={{ columns: 100, rows: 24 }} />);
+  mounted.push(app.unmount);
+  await settle();
+  const selectedLine = () => stripAnsi(app.lastFrame() ?? "").split("\n").find(line => line.includes(">")) ?? "";
+  expect(selectedLine()).toContain("ep_01.mkv");
+  // 单次写入 5 个连续 ↓（模拟按键重复缓冲）：必须完整步进 5 行到 ep_06.mkv，不能退化成只走 1 行。
+  app.stdin.write(keys.down.repeat(5));
+  await settle();
+  expect(selectedLine()).toContain("ep_06.mkv");
+  // 连续写入 3 个 ↑ 回退 3 行到 ep_03.mkv。
+  app.stdin.write(keys.up.repeat(3));
+  await settle();
+  expect(selectedLine()).toContain("ep_03.mkv");
+});
+
+test("用户输入活跃窗口内跳过旋转帧刷新，输入停止后恢复动画", async () => {
+  const controller = new FakeController();
+  const { frame } = mount(controller); await settle();
+  const icon = () => (frame().split("\n").find(line => line.includes("episode02.mkv")) ?? "").trim().replace(/^>\s*/, "").charAt(0);
+  expect(SPINNER).toContain(icon());
+  const first = icon();
+  // 在 250 ms 内持续标记按键活跃，旋转图标应保持静止不抢占渲染。
+  const keepActive = setInterval(() => markUserInput(), 40);
+  try {
+    markUserInput();
+    await Bun.sleep(260);
+    expect(icon()).toBe(first);
+  } finally { clearInterval(keepActive); resetUserInput(); }
+  await Bun.sleep(260);
+  expect(icon()).not.toBe(first);
 });
