@@ -18,7 +18,8 @@ let files: LocalFileSystem | undefined;
 const localFiles = () => files ??= systemFiles();
 afterAll(async () => { await files?.close(); });
 
-const paid = { cap: 5, refresh: async () => "paid" as const };
+const paid = { cap: 8, refresh: async () => "paid" as const };
+const free = { cap: 8, refresh: async () => "free" as const };
 type Fixture = Awaited<ReturnType<typeof engineFixture>>;
 
 // 计时的假 CDN 与 API：记录同时在途的下载请求与转存请求数。
@@ -312,4 +313,21 @@ test.if(nativeFiles)("每个在途文件各自使用连接数设置，不因同�
     expect([...peak.values()].every(value => value <= 2)).toBe(true);
   } finally { await f.close(); }
 }, 120000);
+
+test.if(nativeFiles)("免费账号也可按配置值同时下载最多 8 个文件", async () => {
+  const f = await engineFixture(localFiles(), 10); f.state.limit = 10n ** 9n; f.store.setConfig("max_active_files", "8");
+  const downloads = { current: 0, max: 0 };
+  const slowFetch = async (url: string, init: RequestInit) => {
+    downloads.current++; downloads.max = Math.max(downloads.max, downloads.current);
+    try { await Bun.sleep(250); return await f.fetch(url, init); }
+    finally { downloads.current--; }
+  };
+  const engine = new Engine(f.store, f.secrets, new Drive(f.api, "account"), localFiles(), () => {}, slowFetch, async () => {}, { tier: free });
+  try {
+    expect(engine.capacity()).toBe(8);
+    await drain(engine);
+    expect(completed(f)).toBe(10);
+    expect(downloads.max).toBe(8);
+  } finally { await f.close(); }
+}, 60000);
 

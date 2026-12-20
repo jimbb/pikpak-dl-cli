@@ -118,7 +118,7 @@ export class Engine {
     if (this.stepTarget?.fileId !== except) this.stepHalt?.abort();
     if (this.presaveTarget?.fileId !== except) this.presaveHalt?.abort();
   }
-  // 实际生效的同时下载数：取配置值与显式上限中的较小值；所有账号等级均允许 1–5。
+  // 实际生效的同时下载数：取配置值与显式上限中的较小值；所有账号等级均允许 1–8。
   capacity(): number { return Math.min(configuredActiveFiles(this.store), this.options.tier?.cap ?? MAX_ACTIVE_FILES); }
   activeFiles(): ActiveTarget[] { return [...this.pool.values()].map(({ fileId, shareId }) => ({ fileId, shareId })); }
   isPooled(fileId: string): boolean { return this.pool.has(fileId); }

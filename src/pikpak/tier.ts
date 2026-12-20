@@ -4,7 +4,7 @@ import { MAX_ACTIVE_FILES } from "../runtime/active-files";
 
 // 账号等级（GET /drive/v1/privilege/vip 返回 type、status 与 expire）：
 // 只有 status 为 ok、type 非空且不是 novip、到期时间在未来时才算会员；读不到或格式不符为未知。
-// 官方 PikPak CLI（v0.7.0）未在客户端按免费/会员限制下载并发，因此所有账号均按配置值 1–5 生效，由云盘容量与服务端限流约束。
+// 官方 PikPak CLI（v0.7.0）未在客户端按免费/会员限制下载并发（支持 --parallel 8），因此所有账号均按配置值 1–8 生效，由云盘容量与服务端限流约束。
 export type Tier = "paid" | "free" | "unknown";
 export const PAID_ACTIVE_FILES = MAX_ACTIVE_FILES;
 export const tierCap = (_tier: Tier) => MAX_ACTIVE_FILES;

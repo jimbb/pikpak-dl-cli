@@ -53,7 +53,7 @@ export const zhCN = {
   config --output <目录> 设置新分享的默认目录
   config --connections <1-8>
                          设置单个文件的下载连接数（默认 4）
-  config --files <1-5>   设置同时下载的文件数（默认 1）
+  config --files <1-8>   设置同时下载的文件数（默认 1）
   config --language <auto|zh-CN|en|ja>
                          设置界面语言（默认 auto，跟随系统）
   config --existing <rename|skip-size|skip-checksum>

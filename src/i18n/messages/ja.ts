@@ -51,7 +51,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
                          新しい共有の既定のダウンロード先を設定
   config --connections <1-8>
                          ファイルごとのダウンロード接続数を設定（既定 4）
-  config --files <1-5>   同時にダウンロードするファイル数を設定（既定 1）
+  config --files <1-8>   同時にダウンロードするファイル数を設定（既定 1）
   config --language <auto|zh-CN|en|ja>
                          表示言語を設定（既定 auto：システムに従う）
   config --existing <rename|skip-size|skip-checksum>

@@ -157,7 +157,7 @@ export function MainPanel({ snapshot, rows, selected, offset, pinned = null, siz
   const working = !snapshot.stopping && !snapshot.userPaused && !snapshot.systemPause;
   const scanning = !snapshot.stopping && !(snapshot.systemPause && scanBlockingPauses.includes(snapshot.systemPause.reason));
   const moving = (row: ListRow) => row.kind === "file" ? working && !!row.look.active : row.kind === "share" && scanning && shareScanning(row.share) && row.counts.total === 0;
-  // 只遍历当前活跃进度项（通常 1–5 项）汇总各分享的实时已下增量与速度，避免大列表每帧全量扫描。
+  // 只遍历当前活跃进度项（通常 1–8 项）汇总各分享的实时已下增量与速度，避免大列表每帧全量扫描。
   const shareProgress = new Map<string, ShareProgressSummary>();
   if (working && fileMeta) {
     for (const [fileId, prog] of Object.entries(snapshot.progress)) {

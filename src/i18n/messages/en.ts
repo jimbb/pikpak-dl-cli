@@ -49,7 +49,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
   config --output <dir>  Set the default folder for new shares
   config --connections <1-8>
                          Set download connections per file (default 4)
-  config --files <1-5>   Set how many files download at once (default 1)
+  config --files <1-8>   Set how many files download at once (default 1)
   config --language <auto|zh-CN|en|ja>
                          Set the interface language (default auto: follow the system)
   config --existing <rename|skip-size|skip-checksum>

@@ -352,18 +352,18 @@ test("设置页调整下载连接数：显示当前值，←→ 发出命令，�
   await press(keys.up, keys.up, keys.up); expect(frame()).toContain("←→ 调整");
 });
 
-test("设置页调整同时下载文件数：←→ 发出命令，到达 1 或 5 后不越界；免费与会员均按配置值生效", async () => {
+test("设置页调整同时下载文件数：←→ 发出命令，到达 1 或 8 后不越界；免费与会员均按配置值生效", async () => {
   const controller = new FakeController();
   const { frame, press } = mount(controller); await settle();
   await press("s", keys.down, keys.down, keys.down, keys.down);
-  expect(frame()).toContain("同时下载文件数"); expect(frame()).toContain("所有账号均按配置值生效"); expect(frame()).toContain("←→ 调整");
+  expect(frame()).toContain("同时下载文件数"); expect(frame()).toContain("1–8"); expect(frame()).toContain("所有账号均按配置值生效"); expect(frame()).toContain("←→ 调整");
   await press(keys.right, keys.left);
   expect(controller.commands).toEqual([{ kind: "setActiveFiles", count: 2 }]);
-  controller.update({ activeFiles: { configured: 5, effective: 5, tier: "paid" } }); await settle();
+  controller.update({ activeFiles: { configured: 8, effective: 8, tier: "paid" } }); await settle();
   await press(keys.right); expect(controller.commands).toHaveLength(1);
-  await press(keys.left); expect(controller.commands.at(-1)).toEqual({ kind: "setActiveFiles", count: 4 });
+  await press(keys.left); expect(controller.commands.at(-1)).toEqual({ kind: "setActiveFiles", count: 7 });
   expect(frame()).not.toContain("实际");
-  controller.update({ activeFiles: { configured: 3, effective: 3, tier: "free" } }); await settle();
+  controller.update({ activeFiles: { configured: 8, effective: 8, tier: "free" } }); await settle();
   expect(frame()).not.toContain("实际");
   controller.update({ activeFiles: { configured: 3, effective: 1, tier: "free" } }); await settle();
   expect(frame()).toContain("实际 1 · 免费账号同时只能下载 1 个文件");
