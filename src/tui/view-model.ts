@@ -155,6 +155,38 @@ export function scrollOffset(previous: number, selected: number, height: number,
   return Math.min(Math.max(offset, 0), max);
 }
 
+export type Viewport = { offset: number; pinned: Extract<Row, { kind: "share" }> | null; bodyHeight: number };
+
+// 计算列表视口与吸顶分享行（pin-active-share-header 决策 1）：
+// 当选中文件所属的分享行滚出顶部且可视高度至少 2 行时，把该分享行固定在列表首行，
+// 正文区使用剩余 listHeight - 1 行滚动，避免吸顶后把选中项或前瞻行挤出底部。
+export function listViewport(
+  rows: readonly ListRow[],
+  previousOffset: number,
+  selected: number,
+  listHeight: number,
+  lookahead = 0,
+  keyToIndex?: ReadonlyMap<string, number>,
+): Viewport {
+  if (listHeight <= 0 || rows.length === 0) return { offset: 0, pinned: null, bodyHeight: Math.max(0, listHeight) };
+  const scrolled = scrollOffset(previousOffset, selected, listHeight, rows.length, lookahead);
+  const baseOffset = scrolled === selected && selected > 0 && listHeight > 1 && rows[selected - 1]?.kind === "group"
+    ? scrolled - 1 : scrolled;
+  const current = rows[selected];
+  if (listHeight >= 2 && current?.kind === "file") {
+    const shareKey = `s:${current.shareId}`;
+    const shareIndex = keyToIndex ? (keyToIndex.get(shareKey) ?? -1) : rows.findIndex(item => item.key === shareKey);
+    const shareRow = shareIndex >= 0 ? rows[shareIndex] : undefined;
+    if (shareRow?.kind === "share" && shareIndex < baseOffset) {
+      const bodyHeight = listHeight - 1;
+      // scrollOffset 对高度单调不增，恒有 offset >= baseOffset > shareIndex，吸顶行不会在正文重复。
+      const offset = scrollOffset(previousOffset, selected, bodyHeight, rows.length, lookahead);
+      return { offset, pinned: shareRow, bodyHeight };
+    }
+  }
+  return { offset: baseOffset, pinned: null, bodyHeight: listHeight };
+}
+
 const deliveringStates: ReadonlySet<FileState> = new Set(["downloading", "verifying", "publishing", "reconciling"]);
 const transferStates: ReadonlySet<FileState> = new Set(["saving", "awaiting_remote"]);
 

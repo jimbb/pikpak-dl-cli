@@ -681,3 +681,67 @@ test("自动跟随：启动恢复首次上报进度时自动跳到活动项，�
   await settle();
   expect(selectedLine()).toContain("ep15.mkv");
 });
+
+test("大分享滚动时顶部始终吸顶分享标题与实时计数，关闭自动跟随手动浏览及切换另一大分享时保持有效", async () => {
+  const mb = 1048576n;
+  const makeFolderFiles = (shareId: string, prefix: string, doneUntil: number, active: number | null) =>
+    Array.from({ length: 20 }, (_, index) => {
+      const n = index + 1, id = `${prefix}_${n}`, name = `${prefix}${String(n).padStart(2, "0")}.mkv`;
+      const state = n <= doneUntil ? "completed" as const : n === active ? "downloading" as const : "ready" as const;
+      return { id, shareId, relativePath: JSON.stringify([{ id, name }]), size: 100n * mb, state, retries: 0n, cancelled: false,
+        lastError: null, checkpoint: n === active ? 50n * mb : 0n, copyState: n === active ? "retained" as const : null, paused: false };
+    });
+  const base = mockSnapshot();
+  const controller = new FakeController({
+    ...base,
+    shares: [share("s_1", "大文件夹A"), share("s_2", "大文件夹B")],
+    files: { s_1: makeFolderFiles("s_1", "a", 2, 3), s_2: makeFolderFiles("s_2", "b", 0, null) },
+    progress: { a_3: { bytes: 50n * mb, size: 100n * mb, rate: 2 * 1048576, eta: 25 } },
+  });
+  const { frame, press } = mount(controller, { columns: 100, rows: 20 }); await settle();
+  // 列表首行位于标题栏与顶部分隔线之后（第 3 行，下标 2）。
+  const listFirstLine = () => frame().split("\n")[2] ?? "";
+  const selectedLine = () => frame().split("\n").find(line => line.includes(">")) ?? "";
+
+  // 自动跟随推进到 a15：首行吸顶「大文件夹A」与实时计数，且不重复出现，a15 与底部前瞻行可见。
+  controller.update({
+    files: { s_1: makeFolderFiles("s_1", "a", 14, 15), s_2: makeFolderFiles("s_2", "b", 0, null) },
+    progress: { a_15: { bytes: 50n * mb, size: 100n * mb, rate: 2 * 1048576, eta: 25 } },
+  });
+  await settle();
+  expect(listFirstLine()).toContain("「大文件夹A」  14/20 完成 · 1 下载中 · 5 排队");
+  expect(frame().split("\n").filter(line => line.includes("「大文件夹A」"))).toHaveLength(1);
+  expect(selectedLine()).toContain("a15.mkv");
+  expect(frame()).toContain("a16.mkv");
+
+  // 任务继续推进：吸顶行的完成与排队计数实时更新。
+  controller.update({
+    files: { s_1: makeFolderFiles("s_1", "a", 15, 16), s_2: makeFolderFiles("s_2", "b", 0, null) },
+    progress: { a_16: { bytes: 50n * mb, size: 100n * mb, rate: 2 * 1048576, eta: 25 } },
+  });
+  await settle();
+  expect(listFirstLine()).toContain("「大文件夹A」  15/20 完成 · 1 下载中 · 4 排队");
+
+  // 按 f 关闭自动跟随并手动上下滚动：顶部文件夹与计数依然吸顶。
+  await press("f");
+  expect(frame()).toContain("f 跟随:关");
+  expect(listFirstLine()).toContain("「大文件夹A」  15/20 完成 · 1 下载中 · 4 排队");
+  await press(keys.up, keys.up);
+  expect(selectedLine()).toContain("a14.mkv");
+  expect(listFirstLine()).toContain("「大文件夹A」  15/20 完成 · 1 下载中 · 4 排队");
+  expect(frame().split("\n").filter(line => line.includes("「大文件夹A」"))).toHaveLength(1);
+
+  // 切换到第二个大分享的深处文件（开启跟随跳转，再关闭跟随）：吸顶切换为「大文件夹B」且保持固定。
+  controller.update({
+    files: { s_1: makeFolderFiles("s_1", "a", 20, null), s_2: makeFolderFiles("s_2", "b", 12, 13) },
+    progress: { b_13: { bytes: 50n * mb, size: 100n * mb, rate: 2 * 1048576, eta: 25 } },
+  });
+  await settle();
+  await press("f");
+  expect(selectedLine()).toContain("b13.mkv");
+  expect(listFirstLine()).toContain("「大文件夹B」  12/20 完成 · 1 下载中 · 7 排队");
+  expect(frame().split("\n").filter(line => line.includes("「大文件夹B」"))).toHaveLength(1);
+  await press("f");
+  expect(frame()).toContain("f 跟随:关");
+  expect(listFirstLine()).toContain("「大文件夹B」  12/20 完成 · 1 下载中 · 7 排队");
+});

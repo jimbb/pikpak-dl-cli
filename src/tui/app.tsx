@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { Text, useInput, usePaste, useWindowSize } from "ink";
 import type { TuiController } from "./controller";
 import { createTheme, type Theme } from "./theme";
-import { buildRows, explain, followTargetKey, needsPassCode, nextIncompleteKey, scrollOffset, selectable, type Row } from "./view-model";
+import { buildRows, explain, followTargetKey, listViewport, needsPassCode, nextIncompleteKey, selectable, type Row } from "./view-model";
 import { MainPanel, MIN_COLUMNS, MIN_ROWS, panelLayout, type Size } from "./main-panel";
 import { AccountPage, CONFIRM_LINES, ConfirmDialog, DetailPage, PASS_CODE_LINES, PASTE_BOX_LINES, PassCodeBox, PasteBox, SETTINGS_ITEMS, SettingsPage } from "./pages";
 import { MAX_CONNECTIONS } from "../download/connections";
@@ -101,11 +101,10 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     }
   }, [autoScroll, screen.kind, activeTarget, activeProgressing, row, rows, selected, snapshot.stopping, snapshot.userPaused, snapshot.systemPause]);
   // 选中某组的第一个分享并滚到顶部时，把该组的目录行一起显示出来；用 ref 记录偏移避免滚动触发二次渲染。
-  // 自动跟随接管后在底部留出少量前瞻行，便于看到并发下载与下一项；手动滚动不留边距。
+  // 自动跟随接管后在底部留出少量前瞻行，便于看到并发下载与下一项；大分享滚出顶部时始终吸顶其标题与计数行。
   const lookahead = autoScroll && screen.kind === "main" && selectedKey !== null ? Math.max(2, snapshot.activeFiles.effective) : 0;
-  const scrolled = scrollOffset(offsetRef.current, selected, listHeight, rows.length, lookahead);
-  const effectiveOffset = scrolled === selected && selected > 0 && listHeight > 1 && rows[selected - 1]?.kind === "group" ? scrolled - 1 : scrolled;
-  offsetRef.current = effectiveOffset;
+  const viewport = listViewport(rows, offsetRef.current, selected, listHeight, lookahead, keyToIndex);
+  offsetRef.current = viewport.offset;
 
   // 跳过分组行：先按移动方向找，到头后反向找；手动导航时自动暂停跟随。
   const select = (index: number, step: 1 | -1) => {
@@ -168,8 +167,8 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     if (key.ctrl || snapshot.stopping) return;
     if (key.upArrow) select(selected - 1, -1);
     else if (key.downArrow) select(selected + 1, 1);
-    else if (key.pageUp) select(selected - listHeight, -1);
-    else if (key.pageDown) select(selected + listHeight, 1);
+    else if (key.pageUp) select(selected - viewport.bodyHeight, -1);
+    else if (key.pageDown) select(selected + viewport.bodyHeight, 1);
     else if (key.leftArrow && row) {
       if (autoScroll) setAutoScroll(false);
       const shareId = row.kind === "share" ? row.share.id : row.shareId;
@@ -340,6 +339,6 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     : screen.kind === "passCode" ? <PassCodeBox share={screen.title} draft={draft} message={pasteMessage} theme={theme} width={size.columns - 4} />
     : screen.kind === "paste" ? <PasteBox draft={draft} preview={controller.preview(draft)} outputRoot={snapshot.outputRoot} message={pasteMessage} theme={theme} width={size.columns - 4} />
     : undefined;
-  return <MainPanel snapshot={snapshot} rows={rows} selected={selected} offset={effectiveOffset} size={size} theme={theme} overlay={overlay} overlayLines={overlayLines} logExpanded={logExpanded}
+  return <MainPanel snapshot={snapshot} rows={rows} selected={selected} offset={viewport.offset} pinned={viewport.pinned} size={size} theme={theme} overlay={overlay} overlayLines={overlayLines} logExpanded={logExpanded}
     autoScroll={autoScroll} logHint={screen.kind === "main"} keys={keys} />;
 }

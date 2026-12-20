@@ -125,8 +125,8 @@ export function RowLine({ row, selected, snapshot, theme, columns, animate = fal
 
 const clock = (at: number) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
 // logHint：在事件区上方的分隔线右侧提示 f 自动跟随状态与 l 展开或收起事件区（只在主面板可用时显示）；按键提示行已没有空间。
-export function MainPanel({ snapshot, rows, selected, offset, size, theme, overlay, overlayLines = 0, logExpanded = false, autoScroll = true, logHint = false, keys }: {
-  snapshot: TuiSnapshot; rows: ListRow[]; selected: number; offset: number; size: Size; theme: Theme;
+export function MainPanel({ snapshot, rows, selected, offset, pinned = null, size, theme, overlay, overlayLines = 0, logExpanded = false, autoScroll = true, logHint = false, keys }: {
+  snapshot: TuiSnapshot; rows: ListRow[]; selected: number; offset: number; pinned?: Extract<Row, { kind: "share" }> | null; size: Size; theme: Theme;
   overlay?: ReactNode; overlayLines?: number; logExpanded?: boolean; autoScroll?: boolean; logHint?: boolean; keys: Array<[string, string]>;
 }) {
   const { listHeight, eventLines } = panelLayout(size, snapshot, overlayLines, logExpanded);
@@ -136,7 +136,8 @@ export function MainPanel({ snapshot, rows, selected, offset, size, theme, overl
   const working = !snapshot.stopping && !snapshot.userPaused && !snapshot.systemPause;
   const scanning = !snapshot.stopping && !(snapshot.systemPause && scanBlockingPauses.includes(snapshot.systemPause.reason));
   const moving = (row: ListRow) => row.kind === "file" ? working && !!row.look.active : row.kind === "share" && scanning && shareScanning(row.share) && row.counts.total === 0;
-  const visible = rows.slice(offset, offset + listHeight);
+  const showPinned = pinned !== null && listHeight >= 2;
+  const visible = rows.slice(offset, offset + (showPinned ? listHeight - 1 : listHeight));
   return (
     <Box flexDirection="column" height={size.rows} paddingX={1}>
       <Header snapshot={snapshot} theme={theme} width={width} />
@@ -145,8 +146,11 @@ export function MainPanel({ snapshot, rows, selected, offset, size, theme, overl
       <Box flexDirection="column" height={listHeight}>
         {rows.length === 0
           ? <Text {...theme.paint("muted")}>{t().main.empty}</Text>
-          : visible.map((row, index) =>
-            <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(row)} />)}
+          : <>
+              {showPinned && <RowLine key={`pin:${pinned.key}`} row={pinned} selected={false} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(pinned)} />}
+              {visible.map((row, index) =>
+                <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(row)} />)}
+            </>}
       </Box>
       {overlay}
       <Rule width={width} theme={theme} {...logHint && !snapshot.stopping ? {

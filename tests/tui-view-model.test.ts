@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileStates, type FileState } from "../src/state/model";
 import type { FileView, ShareView } from "../src/state/store";
-import { buildRows, describeEvent, explain, fileLocation, fileLook, followTargetKey, knownReasons, nextIncompleteKey, pauseExplanation, scrollOffset, locationMark, selectable, shareCounts, shareLocation, shareScanning, type ListRow } from "../src/tui/view-model";
+import { buildRows, describeEvent, explain, fileLocation, fileLook, followTargetKey, knownReasons, listViewport, nextIncompleteKey, pauseExplanation, scrollOffset, locationMark, selectable, shareCounts, shareLocation, shareScanning, type ListRow } from "../src/tui/view-model";
 
 const summary = (status: string, total: number, completed: number) => ({ status, total, completed, cancelled: 0, failed: 0, waiting: 0, active: total - completed, reason: null });
 const share = (id: string, status: string, total: number, completed: number): ShareView =>
@@ -81,6 +81,39 @@ test("滚动只在选中行离开可见区时移动，并随窗口高度和总�
   expect(scrollOffset(0, 19, 10, 20, 2)).toBe(10);
   expect(scrollOffset(0, 5, 5, 20, 10)).toBe(3);
   expect(scrollOffset(0, 2, 1, 5, 2)).toBe(2);
+});
+
+test("listViewport：大分享滚出顶部时吸顶分享行并用 listHeight - 1 滚动，无重复且不挤出选中与前瞻行", () => {
+  const make = (prefix: string, shareId: string, count: number) =>
+    Array.from({ length: count }, (_, index) => ({ ...file(`${prefix}_${index + 1}`, "ready"), shareId }));
+  const shares = [share("s_1", "partial", 20, 5), share("s_2", "partial", 20, 0)];
+  const rows = buildRows({ shares, files: { s_1: make("a", "s_1", 20), s_2: make("b", "s_2", 20) }, expanded: {}, userPaused: false });
+  const keyToIndex = new Map(rows.map((row, index) => [row.key, index]));
+  // 索引：0=group, 1=S:s_1, 2..21=a_1..a_20, 22=S:s_2, 23..42=b_1..b_20
+  // 未滚过 S:s_1 时不吸顶。
+  expect(listViewport(rows, 0, 2, 10, 0, keyToIndex)).toEqual({ offset: 0, pinned: null, bodyHeight: 10 });
+  // S:s_1 刚好在首行（offset=1）时不吸顶，避免重复显示。
+  expect(listViewport(rows, 0, 10, 10, 0, keyToIndex)).toEqual({ offset: 1, pinned: null, bodyHeight: 10 });
+  // 再向下 1 行（selected=11）：S:s_1 滚出顶部后吸顶，bodyHeight=9，offset 平滑推进到 3（仍包含 selected=11）。
+  const entering = listViewport(rows, 1, 11, 10, 0, keyToIndex);
+  expect(entering.pinned?.key).toBe("s:s_1");
+  expect(entering.bodyHeight).toBe(9);
+  expect(entering.offset).toBe(3);
+  expect(entering.offset + entering.bodyHeight).toBeGreaterThan(11);
+  // 带 2 行前瞻自动跟随到 a_15（index 16）：吸顶 S:s_1 且前瞻行 17、18 仍在正文可视区内。
+  const following = listViewport(rows, 0, 16, 10, 2, keyToIndex);
+  expect(following.pinned?.key).toBe("s:s_1");
+  expect(following.bodyHeight).toBe(9);
+  expect(following.offset + following.bodyHeight - 1).toBeGreaterThanOrEqual(18);
+  // 向上回到 S:s_1 时取消吸顶并露出分组行。
+  expect(listViewport(rows, 3, 1, 10, 0, keyToIndex)).toEqual({ offset: 0, pinned: null, bodyHeight: 10 });
+  // 滚入第二个大分享：S:s_2 仍在屏内时不吸顶，滚过 S:s_2 后吸顶切换为 S:s_2。
+  expect(listViewport(rows, 15, 24, 10, 0, keyToIndex).pinned).toBeNull();
+  const second = listViewport(rows, 22, 35, 10, 0, keyToIndex);
+  expect(second.pinned?.key).toBe("s:s_2");
+  expect(second.offset).toBeGreaterThan(22);
+  // 列表高度不足 2 行时不吸顶，把唯一一行留给选中文件。
+  expect(listViewport(rows, 10, 16, 1, 0, keyToIndex)).toEqual({ offset: 16, pinned: null, bodyHeight: 1 });
 });
 
 test("followTargetKey 与 nextIncompleteKey：下载与核对优先于后台预转存，暂停时不主动移动，手动开启支持兜底", () => {

@@ -118,7 +118,7 @@ The new task appears right away, and its link and pass code are checked and its 
 
 ### Main panel
 
-The list is grouped by local download folder, and each share lists its files. After the share title comes a summary of what is done. File rows show the relative path inside the share (including its folder), size and status; files being downloaded also show progress, speed and time left. The title bar shows the sign-in status, the number of files downloading at once with their combined speed, cloud usage, free local space and the clipboard watch status. Recent events are at the bottom.
+The list is grouped by local download folder, and each share lists its files. After the share title comes a summary of what is done. File rows show the relative path inside the share (including its folder), size and status; files being downloaded also show progress, speed and time left. When scrolled down inside a large share (whether auto-follow is on or off), that share's header and live queue/download counts stay pinned at the top of the list. The title bar shows the sign-in status, the number of files downloading at once with their combined speed, cloud usage, free local space and the clipboard watch status. Recent events are at the bottom.
 
 The icon in front of a name shows where the file is now:
 
