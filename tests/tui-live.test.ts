@@ -124,7 +124,7 @@ test("打开目录：按平台构造参数且不经过 shell，目录不存在�
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("快照中的同时下载文件数取配置值与账号等级上限中的较小值", async () => {
+test("快照中的同时下载文件数在免费与会员账号下均按配置值生效", async () => {
   let tier: "paid" | "free" | "unknown" = "paid";
   const f = await fixture({ tier: () => tier });
   try {
@@ -132,7 +132,7 @@ test("快照中的同时下载文件数取配置值与账号等级上限中的�
     f.live.start(); await Bun.sleep(30);
     expect(f.live.snapshot().activeFiles).toEqual({ configured: 3, effective: 3, tier: "paid" });
     tier = "free"; f.emit({ type: "command", reason: "setActiveFiles" }); await Bun.sleep(150);
-    expect(f.live.snapshot().activeFiles).toEqual({ configured: 3, effective: 1, tier: "free" });
+    expect(f.live.snapshot().activeFiles).toEqual({ configured: 3, effective: 3, tier: "free" });
   } finally { await f.close(); }
 });
 

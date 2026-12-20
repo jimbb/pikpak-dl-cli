@@ -49,7 +49,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
   config --output <dir>  Set the default folder for new shares
   config --connections <1-8>
                          Set download connections per file (default 4)
-  config --files <1-5>   Set how many files download at once (default 1; free accounts: 1)
+  config --files <1-5>   Set how many files download at once (default 1)
   config --language <auto|zh-CN|en|ja>
                          Set the interface language (default auto: follow the system)
   config --existing <rename|skip-size|skip-checksum>
@@ -71,7 +71,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     notLoggedIn: "Not signed in.",
     loggedOut: "Signed out. Task history, share details and downloaded files are kept.",
     loggedIn: "Signed in. Account identity and storage quota were verified.",
-    savedActiveFiles: count => `Saved concurrent files: ${count}. The effective value depends on your account tier; free accounts download 1 file at a time.`,
+    savedActiveFiles: count => `Saved concurrent files: ${count}. Takes effect when a slot frees up.`,
     savedConnections: count => `Saved download connections: ${count}. Takes effect from the next file.`,
     savedOutput: moved => `Saved the default download folder${moved ? `; ${moved} share(s) not yet started now use it` : ""}. Shares already started or completed keep their folder.`,
     savedLanguage: name => `Saved interface language: ${name}.`,
@@ -376,7 +376,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     outputNote: "New and not-yet-started shares use it; started or completed shares keep theirs",
     clipboardNote: "When off, share text can only be pasted with a",
     connectionsNote: (max, fallback) => `Connections per file, 1–${max}, default ${fallback}; takes effect from the next file`,
-    activeFilesNote: (max, fallback, paid) => `1–${max}, default ${fallback}; members up to ${paid}, free accounts 1; applies when a slot is free`,
+    activeFilesNote: (max, fallback, _paid) => `1–${max}, default ${fallback}; applies to all accounts (bound by cloud space and rate limits) when a slot is free`,
     languageNote: "System follows the OS language; other languages fall back to English",
     autoReleaseNote: "Delete cloud copies right after verified local delivery (keeps completed records and local files); off reclaims only when cloud space runs low",
     notSet: "Not set",

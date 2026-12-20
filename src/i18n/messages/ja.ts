@@ -51,7 +51,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
                          新しい共有の既定のダウンロード先を設定
   config --connections <1-8>
                          ファイルごとのダウンロード接続数を設定（既定 4）
-  config --files <1-5>   同時にダウンロードするファイル数を設定（既定 1、無料アカウントは 1）
+  config --files <1-5>   同時にダウンロードするファイル数を設定（既定 1）
   config --language <auto|zh-CN|en|ja>
                          表示言語を設定（既定 auto：システムに従う）
   config --existing <rename|skip-size|skip-checksum>
@@ -73,7 +73,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
     notLoggedIn: "ログインしていません。",
     loggedOut: "ログアウトしました。タスク履歴、共有情報、ダウンロード済みファイルは保持されます。",
     loggedIn: "ログインしました。アカウントの本人確認と容量の読み取りを確認しました。",
-    savedActiveFiles: count => `同時ダウンロード数 ${count} を保存しました。実際の値はアカウントの種類によって制限され、無料アカウントは同時に 1 ファイルのみです。`,
+    savedActiveFiles: count => `同時ダウンロード数 ${count} を保存しました。枠が空き次第適用されます。`,
     savedConnections: count => `ダウンロード接続数 ${count} を保存しました。次のファイルから適用されます。`,
     savedOutput: moved => `既定のダウンロード先を保存しました${moved ? `。未開始の共有 ${moved} 件が新しいフォルダを使います` : ""}。開始済みまたは完了した共有は元のフォルダのままです。`,
     savedLanguage: name => `表示言語を保存しました：${name}。`,
@@ -378,7 +378,7 @@ PikPak クラウドドライブをダウンロードの中継に使います。�
     outputNote: "新しい共有と未開始の共有に適用。開始済み・完了済みの共有は元のフォルダのまま",
     clipboardNote: "オフにすると、共有テキストは a で貼り付けるしかありません",
     connectionsNote: (max, fallback) => `1 ファイルあたりの同時接続数、1–${max}、既定 ${fallback}。次のファイルから適用`,
-    activeFilesNote: (max, fallback, paid) => `1–${max}、既定 ${fallback}。会員は最大 ${paid}、無料アカウントは 1。枠が空き次第適用`,
+    activeFilesNote: (max, fallback, _paid) => `1–${max}、既定 ${fallback}。全アカウントで設定値がそのまま有効（クラウド容量とレート制限の範囲内）。枠が空き次第適用`,
     languageNote: "システムに従う場合、対応していない言語では英語を使います",
     autoReleaseNote: "検証済みの保存完了後にクラウドのコピーを自動削除（完了記録とローカルファイルは保持）。オフ時は容量不足時のみ回収",
     notSet: "未設定",

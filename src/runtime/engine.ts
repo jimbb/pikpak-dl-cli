@@ -13,7 +13,7 @@ import { download, DownloadError, remainingBytes, type DownloadTransport } from 
 import { publishVerified, reconcilePublication, hashFile, type PublishFileDiagnostic } from "../download/publish";
 import { originalLink, secureDownloadUrl } from "../download/original-link";
 import { configuredConnections } from "../download/connections";
-import { configuredActiveFiles } from "./active-files";
+import { configuredActiveFiles, MAX_ACTIVE_FILES } from "./active-files";
 import { configuredAutoRelease } from "./auto-release";
 import { collectShareAccess } from "../auth/share-access";
 import type { AccountTier } from "../pikpak/tier";
@@ -118,8 +118,8 @@ export class Engine {
     if (this.stepTarget?.fileId !== except) this.stepHalt?.abort();
     if (this.presaveTarget?.fileId !== except) this.presaveHalt?.abort();
   }
-  // 实际生效的同时下载数：配置值与账号等级上限中的较小值；未提供等级时按未知处理（1）。
-  capacity(): number { return Math.min(configuredActiveFiles(this.store), this.options.tier?.cap ?? 1); }
+  // 实际生效的同时下载数：取配置值与显式上限中的较小值；所有账号等级均允许 1–5。
+  capacity(): number { return Math.min(configuredActiveFiles(this.store), this.options.tier?.cap ?? MAX_ACTIVE_FILES); }
   activeFiles(): ActiveTarget[] { return [...this.pool.values()].map(({ fileId, shareId }) => ({ fileId, shareId })); }
   isPooled(fileId: string): boolean { return this.pool.has(fileId); }
   isStepping(id: string): boolean { return this.stepTarget?.fileId === id || this.stepTarget?.shareId === id; }

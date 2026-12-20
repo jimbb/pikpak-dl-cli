@@ -182,7 +182,7 @@ Press `s` to open Settings:
 - **Download folder**: new shares and shares not yet started use the new folder. Shares already started keep their folder.
 - **Clipboard watch**: when off, you can only paste with `a`.
 - **Connections**: connections used at once for a single file, 1–8, default 4.
-- **Concurrent files**: 1–5, default 1. Members get up to 5; free accounts only 1.
+- **Concurrent files**: 1–5, default 1. Applies to all accounts (bound by cloud storage space and server rate limits).
 - **Existing files**: use ←→ to choose what to do when a same-named local file exists: keep both (default), skip by size, or skip by checksum (size and GCID); different content keeps both.
 - **Language**: use ←→ to switch between System, 简体中文, English and 日本語. The interface switches to the new language right away.
 - **Auto-release copy**: when on, cloud copies are automatically deleted in the background right after verified local delivery (completed records and local files are kept); when off, copies are reclaimed only when cloud space runs low.

@@ -53,7 +53,7 @@ export const zhCN = {
   config --output <目录> 设置新分享的默认目录
   config --connections <1-8>
                          设置单个文件的下载连接数（默认 4）
-  config --files <1-5>   设置同时下载的文件数（默认 1；免费账号只能 1）
+  config --files <1-5>   设置同时下载的文件数（默认 1）
   config --language <auto|zh-CN|en|ja>
                          设置界面语言（默认 auto，跟随系统）
   config --existing <rename|skip-size|skip-checksum>
@@ -75,7 +75,7 @@ export const zhCN = {
     notLoggedIn: "尚未登录。",
     loggedOut: "已登出。任务历史、分享资料和下载文件均保留。",
     loggedIn: "登录成功，账号身份与容量读取已核对。",
-    savedActiveFiles: (count: number) => `已保存同时下载的文件数 ${count}；实际生效值受账号等级限制，免费账号只能同时下载 1 个文件。`,
+    savedActiveFiles: (count: number) => `已保存同时下载的文件数 ${count}；名额空出时生效。`,
     savedConnections: (count: number) => `已保存下载连接数 ${count}；从下一个文件开始生效。`,
     savedOutput: (moved: number) => `已保存默认下载目录${moved ? `；${moved} 个尚未开始的分享改用新目录` : ""}；已开始或已完成的分享保留原目录。`,
     savedLanguage: (name: string) => `已保存界面语言：${name}。`,
@@ -381,7 +381,7 @@ export const zhCN = {
     outputNote: "新分享与尚未开始的分享使用新目录；已开始或已完成的分享保留原目录",
     clipboardNote: "关闭后只能用 a 粘贴分享文本",
     connectionsNote: (max: number, fallback: number) => `单个文件同时使用的连接数，1–${max}，默认 ${fallback}；从下一个文件开始生效`,
-    activeFilesNote: (max: number, fallback: number, paid: number) => `1–${max}，默认 ${fallback}；会员最多 ${paid} 个，免费账号只能 1 个；名额空出时生效`,
+    activeFilesNote: (max: number, fallback: number, _paid: number) => `1–${max}，默认 ${fallback}；所有账号均按配置值生效，受云盘容量与限流约束；名额空出时生效`,
     languageNote: "界面文字的语言；跟随系统时按系统语言选择，其他语言使用英文",
     autoReleaseNote: "本地校验交付完成后自动删除云端副本，保留已完成记录与本地文件；关闭时仅在云盘空间不足时回收",
     notSet: "未设置",

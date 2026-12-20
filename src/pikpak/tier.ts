@@ -1,11 +1,13 @@
 import type { PikpakClient } from "./client";
 import type { Store } from "../state/store";
+import { MAX_ACTIVE_FILES } from "../runtime/active-files";
 
-// 账号等级（add-concurrent-file-downloads 决策 5、Evidence P3a）：GET /drive/v1/privilege/vip 返回 type、status 与 expire。
-// 只有 status 为 ok、type 非空且不是 novip、到期时间在未来时才算会员；读不到或格式不符为未知，按免费处理。
+// 账号等级（GET /drive/v1/privilege/vip 返回 type、status 与 expire）：
+// 只有 status 为 ok、type 非空且不是 novip、到期时间在未来时才算会员；读不到或格式不符为未知。
+// 官方 PikPak CLI（v0.7.0）未在客户端按免费/会员限制下载并发，因此所有账号均按配置值 1–5 生效，由云盘容量与服务端限流约束。
 export type Tier = "paid" | "free" | "unknown";
-export const PAID_ACTIVE_FILES = 5;
-export const tierCap = (tier: Tier) => tier === "paid" ? PAID_ACTIVE_FILES : 1;
+export const PAID_ACTIVE_FILES = MAX_ACTIVE_FILES;
+export const tierCap = (_tier: Tier) => MAX_ACTIVE_FILES;
 
 export function classifyTier(body: unknown, now = Date.now()): Tier {
   const data = body && typeof body === "object" ? (body as { data?: unknown }).data : undefined;
