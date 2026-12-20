@@ -90,3 +90,12 @@ test("并发上限降低后不补连接，降到上限以下才允许新连接�
   now += 5000; expect(gate.canStart(1, 10)).toBe(true);
   expect(() => new ConnectionGate(0)).toThrow();
 });
+
+test("健康账号支持自定义快速爬坡间隔（如 300 ms）", () => {
+  let now = 0; const gate = new ConnectionGate(4, () => now, 4, 300);
+  expect(gate.canStart(0, 10)).toBe(true); gate.started();
+  gate.confirmProbe();
+  now = 299; expect(gate.canStart(1, 10)).toBe(false); expect(gate.waitMs()).toBe(1);
+  now = 300; expect(gate.canStart(1, 10)).toBe(true); gate.started();
+  now = 600; expect(gate.canStart(2, 10)).toBe(true);
+});

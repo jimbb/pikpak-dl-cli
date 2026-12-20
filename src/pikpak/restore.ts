@@ -3,7 +3,7 @@ import { AppError } from "../errors";
 import type { SecretStore } from "../platform/types";
 import type { CopyRecord, FileRecord, Store } from "../state/store";
 import { Drive, definitelyMissing, object, integer, validId, remoteFile } from "./drive";
-import { requireShareAccess } from "./shares";
+import { requireShareAccess, ShareScanError } from "./shares";
 import { ProviderError, serverTime } from "./protocol";
 import { creationEvidence, mappedCopy } from "./ownership";
 
@@ -13,8 +13,16 @@ export class RestoreSpaceError extends Error {
 export class RestoreCopyMissingError extends Error {
   constructor() { super("remote_copy_missing"); this.name = "RestoreCopyMissingError"; }
 }
+export type VerifiedSource = { grant: string; remoteTime: number | null; secretRef: string };
+
+const GRANT_TTL_MS = 5 * 60 * 1000;
+const isGrantRejection = (error: unknown): boolean =>
+  (error instanceof ShareScanError && error.code === "access_required")
+  || (error instanceof ProviderError && (error.status === 401 || error.status === 403
+    || ["pass_code_empty", "pass_code_error", "share_access_required", "invalid_pass_code_token"].includes(error.reason)));
 
 export class Restore {
+  private readonly grants = new Map<string, { token: string; remoteTime: number | null; expiresAt: number }>();
   constructor(private readonly store: Store, private readonly secrets: SecretStore, private readonly drive: Drive,
     private readonly wait: (milliseconds: number, signal?: AbortSignal) => Promise<void> = async (milliseconds, signal) => {
       if (signal?.aborted) return;
@@ -22,27 +30,55 @@ export class Restore {
         const finish = () => { clearTimeout(timer); signal?.removeEventListener("abort", finish); resolve(); };
         const timer = setTimeout(finish, milliseconds); signal?.addEventListener("abort", finish, { once: true });
       });
-    }) {}
-  async checkSource(file: FileRecord, signal?: AbortSignal): Promise<void> {
+    }, private readonly now: () => number = Date.now) {}
+  private grantKey(account: string, shareRemoteId: string, secretRef: string): string {
+    return `${account}\0${shareRemoteId}\0${secretRef}`;
+  }
+  private async shareGrant(account: string, shareRemoteId: string, secretRef: string, signal?: AbortSignal, fresh = false): Promise<{ token: string; remoteTime: number | null; cached: boolean }> {
+    const key = this.grantKey(account, shareRemoteId, secretRef);
+    if (!fresh) {
+      const hit = this.grants.get(key);
+      if (hit && this.now() < hit.expiresAt) return { token: hit.token, remoteTime: hit.remoteTime, cached: true };
+    }
+    const access = await loadShareAccess(this.secrets, secretRef, account, shareRemoteId);
+    const query = new URLSearchParams({ share_id: shareRemoteId, pass_code: access.passCode });
+    const root = await this.drive.api.request(account, `/drive/v1/share?${query}`, signal ? { signal } : {});
+    const token = requireShareAccess(root);
+    const remoteTime = serverTime(root);
+    this.grants.set(key, { token, remoteTime, expiresAt: this.now() + GRANT_TTL_MS });
+    return { token, remoteTime, cached: false };
+  }
+  private async verifySource(account: string, shareRemoteId: string, secretRef: string, file: FileRecord, signal?: AbortSignal, fresh = false): Promise<VerifiedSource> {
+    const init = signal ? { signal } : {};
+    const grant = await this.shareGrant(account, shareRemoteId, secretRef, signal, fresh);
+    let response: Record<string, unknown>;
+    try {
+      const sourceQuery = new URLSearchParams({ share_id: shareRemoteId, file_id: file.sourceId, pass_code_token: grant.token });
+      response = await this.drive.api.request(account, `/drive/v1/share/file_info?${sourceQuery}`, init);
+    } catch (error) {
+      if (grant.cached && isGrantRejection(error)) {
+        this.grants.delete(this.grantKey(account, shareRemoteId, secretRef));
+        return this.verifySource(account, shareRemoteId, secretRef, file, signal, true);
+      }
+      throw error;
+    }
+    const source = object(response.file_info ?? response.file ?? response);
+    if (source.id !== file.sourceId || source.kind !== "drive#file" || integer(source.size) !== file.size
+      || typeof source.hash !== "string" || source.hash.toLowerCase() !== file.gcid) throw Error("source-version-changed");
+    return { grant: grant.token, remoteTime: serverTime(response) ?? grant.remoteTime, secretRef };
+  }
+  async checkSource(file: FileRecord, signal?: AbortSignal): Promise<VerifiedSource | null> {
     const account = this.drive.accountId;
     const pending = this.store.operationFor(account, file.id, "restore");
-    if (pending?.payload.sent || this.store.copyForFile(account, file.id)) return;
+    if (pending?.payload.sent || this.store.copyForFile(account, file.id)) return null;
     const share = this.store.share(account, file.shareId);
     // 清理旧版本或异常遗留的未提交转存意图，来源核对本身只读，不再新建意图。
     if (pending && pending.status === "intent" && pending.payload.sent === false) {
       this.store.updateOperation(account, pending.id, { status: "confirmed", payload: { outcome: pending.secretRef !== share.secretRef ? "superseded_before_submit" : "not_submitted" } });
     }
-    const access = await loadShareAccess(this.secrets, share.secretRef, account, share.remoteId);
-    const init = signal ? { signal } : {};
-    const query = new URLSearchParams({ share_id: share.remoteId, pass_code: access.passCode });
-    const grant = requireShareAccess(await this.drive.api.request(account, `/drive/v1/share?${query}`, init));
-    const sourceQuery = new URLSearchParams({ share_id: share.remoteId, file_id: file.sourceId, pass_code_token: grant });
-    const response = await this.drive.api.request(account, `/drive/v1/share/file_info?${sourceQuery}`, init);
-    const source = object(response.file_info ?? response.file ?? response);
-    if (source.id !== file.sourceId || source.kind !== "drive#file" || integer(source.size) !== file.size
-      || typeof source.hash !== "string" || source.hash.toLowerCase() !== file.gcid) throw Error("source-version-changed");
+    return this.verifySource(account, share.remoteId, share.secretRef, file, signal);
   }
-  async ensure(file: FileRecord, signal?: AbortSignal): Promise<CopyRecord> {
+  async ensure(file: FileRecord, signal?: AbortSignal, verified?: VerifiedSource | null): Promise<CopyRecord> {
     const account = this.drive.accountId;
     file = this.store.file(account, file.id);
     const existing = this.store.copyForFile(account, file.id); if (existing) return existing;
@@ -54,24 +90,17 @@ export class Restore {
     if (!operation) operation = this.store.operation(account, this.store.beginOperation(account, file.id, "restore", { sent: false }));
     const interrupted = () => { if (signal?.aborted) throw signal.reason ?? Error("interrupted"); };
     if (!operation.payload.sent) {
+      const reused = verified && verified.secretRef === operation.secretRef ? verified : null;
+      const init = signal ? { signal } : {};
       try {
         interrupted();
-        const access = await loadShareAccess(this.secrets, operation.secretRef, account, share.remoteId);
-        const query = new URLSearchParams({ share_id: share.remoteId, pass_code: access.passCode });
-        const init = signal ? { signal } : {};
-        const root = await this.drive.api.request(account, `/drive/v1/share?${query}`, init);
-        const grant = requireShareAccess(root);
-        const sourceQuery = new URLSearchParams({ share_id: share.remoteId, file_id: file.sourceId, pass_code_token: grant });
-        const response = await this.drive.api.request(account, `/drive/v1/share/file_info?${sourceQuery}`, init);
-        const source = object(response.file_info ?? response.file ?? response);
-        if (source.id !== file.sourceId || source.kind !== "drive#file" || integer(source.size) !== file.size
-          || typeof source.hash !== "string" || source.hash.toLowerCase() !== file.gcid) throw Error("source-version-changed");
-        const remoteTime = serverTime(response) ?? serverTime(root);
+        const checked = reused ?? await this.verifySource(account, share.remoteId, operation.secretRef, file, signal);
+        const remoteTime = checked.remoteTime;
         operation = this.store.updateOperation(account, operation.id, { payload: { ...(remoteTime !== null ? { notBefore: new Date(remoteTime).toISOString() } : {}), deadline: Date.now() + 600000, polls: 0 } });
         const operationId = operation.id;
         const saved = await this.drive.api.request(account, "/drive/v1/share/restore", {
           ...init, method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ share_id: share.remoteId, pass_code_token: grant, file_ids: [file.sourceId], params: { trace_file_ids: file.sourceId } }),
+          body: JSON.stringify({ share_id: share.remoteId, pass_code_token: checked.grant, file_ids: [file.sourceId], params: { trace_file_ids: file.sourceId } }),
         }, () => {
           interrupted();
           this.store.transaction(() => {
@@ -99,6 +128,11 @@ export class Restore {
         if (!operation.payload.sent || explicitRejection) {
           this.store.updateOperation(account, operation.id, { status: "confirmed", payload: { outcome: !operation.payload.sent ? "not_submitted" : "rejected" } });
           if (this.store.file(account, file.id).state === "saving") this.store.recoverSaving(account, file.id);
+          // 缓存的 pass_code_token 被服务端拒绝时清除缓存并立刻用新授权重试一次，避免消耗文件重试次数。
+          if (reused && isGrantRejection(error)) {
+            this.grants.delete(this.grantKey(account, share.remoteId, operation.secretRef));
+            return this.ensure(file, signal, null);
+          }
         } else if (!operation.taskId) {
           this.store.updateOperation(account, operation.id, { status: "attention" });
           throw new AppError("needs_reconciliation", "restore.no_task_after_send");

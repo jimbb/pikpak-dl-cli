@@ -134,3 +134,65 @@ test("转存已完成但远端副本已明确缺失（404 file_not_found）时�
   } finally { await f.close(); }
 });
 
+test("转存短期缓存 pass_code_token 且复用 checkSource 结果；缓存失效时自动清除并重取一次", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pikpak-restore-cache-"));
+  const store = new Store(join(root, "db.sqlite"));
+  const values = new Map<string, string>();
+  const secrets = { get: async (k: string) => values.get(k) ?? null, set: async (k: string, v: string) => { values.set(k, v); }, delete: async (k: string) => { values.delete(k); } };
+  try {
+    store.ensureAccount("account");
+    const { share } = await acceptShare(store, secrets, { accountId: "account", shareId: "share", passCode: "demo", outputRoot: root });
+    const scan = store.claimScan("account", share.id)!;
+    const files = ["s1", "s2", "s3"].map(id => {
+      const rec = store.mergeFile(scan, { sourceId: id, gcid: "a".repeat(40), size: 1n, relativePath: JSON.stringify([{ id, name: `${id}.bin` }]) });
+      store.transition("account", rec.id, "ready");
+      return rec;
+    });
+    let shareCalls = 0, infoCalls = 0, rejectOnce = false, grantSeq = 0;
+    const json = (value: unknown) => Response.json(value, { headers: { date: "Thu, 08 Oct 2026 10:00:00 GMT" } });
+    const http: Transport = async (input, init) => {
+      const url = new URL(input);
+      if (url.pathname.endsWith("/share")) { shareCalls++; return json({ share_status: "OK", pass_code_token: `grant-${++grantSeq}` }); }
+      if (url.pathname.endsWith("/file_info")) {
+        infoCalls++;
+        const sourceId = url.searchParams.get("file_id")!;
+        return json({ file_info: { id: sourceId, kind: "drive#file", size: "1", hash: "a".repeat(40) } });
+      }
+      if (url.pathname.endsWith("/share/restore")) {
+        const body = JSON.parse(String(init.body)) as { file_ids: string[]; pass_code_token: string };
+        if (rejectOnce && body.pass_code_token === "grant-1") {
+          rejectOnce = false;
+          return Response.json({ error: "invalid_pass_code_token" }, { status: 403 });
+        }
+        return json({ restore_status: "RESTORE_START", restore_task_id: `task-${body.file_ids[0]}` });
+      }
+      if (url.pathname.includes("/tasks/task-")) {
+        const sourceId = url.pathname.split("task-").at(-1)!;
+        return json({ id: `task-${sourceId}`, type: "restore", phase: "PHASE_TYPE_COMPLETE", created_time: "2026-10-08T10:00:00.001Z", params: { trace_file_ids: { [sourceId]: `copy-${sourceId}` } } });
+      }
+      if (url.pathname.includes("/files/copy-")) {
+        const sourceId = url.pathname.split("copy-").at(-1)!;
+        return json({ id: `copy-${sourceId}`, kind: "drive#file", phase: "PHASE_TYPE_COMPLETE", name: `${sourceId}.bin`, parent_id: "parent", size: "1", hash: "a".repeat(40),
+          created_time: "2026-10-08T10:00:00.002Z", params: { original_file_id: sourceId, original_share_id: "share" } });
+      }
+      throw Error(`unexpected:${url.pathname}`);
+    };
+    const api: Pick<PikpakClient, "request"> = { request: async (_, path, init = {}, before) => { before?.(); return requestJson("synthetic", `https://api-drive.mypikpak.com${path}`, init, http); } };
+    const restore = new Restore(store, secrets, new Drive(api, "account"), async () => {});
+    // 文件 1：checkSource + ensure 复用同一校验结果，各只查 1 次 /share 与 /file_info。
+    const v1 = await restore.checkSource(files[0]!);
+    expect((await restore.ensure(files[0]!, undefined, v1)).remoteId).toBe("copy-s1");
+    expect([shareCalls, infoCalls]).toEqual([1, 1]);
+    // 文件 2：命中缓存的 pass_code_token，/share 不增加，/file_info 仅查 1 次。
+    const v2 = await restore.checkSource(files[1]!);
+    expect((await restore.ensure(files[1]!, undefined, v2)).remoteId).toBe("copy-s2");
+    expect([shareCalls, infoCalls]).toEqual([1, 2]);
+    // 文件 3：模拟缓存 token 在提交转存时失效（403 invalid_pass_code_token），自动驱逐缓存并重取一次成功。
+    const v3 = await restore.checkSource(files[2]!);
+    rejectOnce = true;
+    expect((await restore.ensure(files[2]!, undefined, v3)).remoteId).toBe("copy-s3");
+    expect(shareCalls).toBe(2);
+    expect(store.unresolved("account")).toEqual([]);
+  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+});
+

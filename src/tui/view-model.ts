@@ -72,7 +72,7 @@ export function fileLocation(file: FileView, missing = false): Location {
 }
 
 export type ShareCounts = { total: number; completed: number; downloading: number; transferring: number; saved: number; queued: number; paused: number; failed: number; waiting: number; cancelled: number;
-  local: number; partial: number; cloud: number; missing: number; releasing: number };
+  local: number; partial: number; cloud: number; missing: number; releasing: number; remainingBytes: bigint };
 // 位置图标（add-task-controls 决策 6）：每行只用一个单宽文本符号（不用 emoji）。
 // ▣ 只在本地（绿色；只有下载了一部分的数据、云端也没有副本时为灰色），⧉ 本地与云端都有（青色），☁ 只在云端（淡蓝色，含下载中的文件），都不在时留空。
 export const LOCATION_MARKS = { local: "\u25a3", both: "\u29c9", cloud: "\u2601" } as const;
@@ -88,7 +88,7 @@ export function locationMark(location: Location): { mark: string; tone: Tone } |
 export const shareLocation = (counts: ShareCounts): Location => ({ local: counts.local ? "full" : counts.partial ? "partial" : null, cloud: counts.cloud > 0 });
 export function shareCounts(files: FileView[], userPaused: boolean, sharePaused = false, missing: ReadonlySet<string> = new Set(), releasing: ReadonlySet<string> = new Set()): ShareCounts {
   const counts: ShareCounts = { total: files.length, completed: 0, downloading: 0, transferring: 0, saved: 0, queued: 0, paused: 0, failed: 0, waiting: 0, cancelled: 0,
-    local: 0, partial: 0, cloud: 0, missing: 0, releasing: 0 };
+    local: 0, partial: 0, cloud: 0, missing: 0, releasing: 0, remainingBytes: 0n };
   for (const file of files) {
     if (releasing.has(file.id)) counts.releasing++;
     const location = fileLocation(file, missing.has(file.id));
@@ -96,18 +96,33 @@ export function shareCounts(files: FileView[], userPaused: boolean, sharePaused 
     if (location.local) counts[location.local === "full" ? "local" : location.local]++;
     if (file.state === "completed") counts.completed++;
     else if (file.cancelled) counts.cancelled++;
-    else if (file.paused || sharePaused) counts.paused++;
-    else if (savedWaiting(file)) counts.saved++;
-    else if (inProgress.includes(file.state)) {
-      if (userPaused) counts.paused++;
-      else if (file.state === "saving" || file.state === "awaiting_remote") counts.transferring++;
-      else counts.downloading++;
-    } else if (file.state === "discovered" || file.state === "ready") counts.queued++;
-    else if (file.state === "failed" || file.state === "needs_attention") counts.failed++;
-    else counts.waiting++;
+    else {
+      if (file.size > file.checkpoint) counts.remainingBytes += file.size - file.checkpoint;
+      if (file.paused || sharePaused) counts.paused++;
+      else if (savedWaiting(file)) counts.saved++;
+      else if (inProgress.includes(file.state)) {
+        if (userPaused) counts.paused++;
+        else if (file.state === "saving" || file.state === "awaiting_remote") counts.transferring++;
+        else counts.downloading++;
+      } else if (file.state === "discovered" || file.state === "ready") counts.queued++;
+      else if (file.state === "failed" || file.state === "needs_attention") counts.failed++;
+      else counts.waiting++;
+    }
   }
   return counts;
 }
+
+export const TASK_FILTERS = ["all", "open", "failed"] as const;
+export type TaskFilter = typeof TASK_FILTERS[number];
+const failedFilterStates: ReadonlySet<FileState> = new Set(["failed", "needs_attention", "waiting_space", "retry_wait"]);
+const fileMatchesFilter = (file: FileView, filter: TaskFilter): boolean =>
+  filter === "all" ? true
+  : filter === "open" ? file.state !== "completed" && !file.cancelled
+  : !file.cancelled && failedFilterStates.has(file.state);
+const shareMatchesFilter = (share: ShareView, counts: ShareCounts, filter: TaskFilter): boolean =>
+  filter === "all" ? true
+  : filter === "open" ? !share.cancelled && (counts.total === 0 ? share.summary.status !== "completed" : counts.completed + counts.cancelled < counts.total)
+  : !share.cancelled && (share.scanStatus === "failed" || counts.failed > 0 || counts.waiting > 0);
 
 // 分组行（add-task-controls 决策 8）：按分享的本地下载目录分组，只显示、不可选中。
 export type GroupRow = { kind: "group"; key: string; path: string; shares: number };
@@ -115,10 +130,10 @@ export type ListRow = Row | GroupRow;
 export const selectable = (row: ListRow | undefined): row is Row => !!row && row.kind !== "group";
 export type Row = { kind: "share"; key: string; share: ShareView; counts: ShareCounts; expanded: boolean }
   | { kind: "file"; key: string; shareId: string; file: FileView; name: string; path: string; look: Look; location: Location };
-// 未完成的分享默认展开，全部完成的默认折叠；用户的折叠选择优先。
+// 未完成的分享默认展开，全部完成的默认折叠；用户的折叠选择优先。支持按全部/未完成/失败筛选同时保留分享真实汇总。
 export function buildRows(input: { shares: ShareView[]; files: Record<string, FileView[]>; expanded: Record<string, boolean | undefined>; userPaused: boolean;
-  missing?: ReadonlySet<string>; releasing?: ReadonlySet<string> }): ListRow[] {
-  const missing = input.missing ?? new Set<string>(), releasing = input.releasing ?? new Set<string>();
+  missing?: ReadonlySet<string>; releasing?: ReadonlySet<string>; filter?: TaskFilter }): ListRow[] {
+  const missing = input.missing ?? new Set<string>(), releasing = input.releasing ?? new Set<string>(), filter = input.filter ?? "all";
   const rows: ListRow[] = [];
   // 目录按首次出现的顺序排列，组内分享保持原顺序。
   const groups = new Map<string, ShareView[]>();
@@ -128,12 +143,19 @@ export function buildRows(input: { shares: ShareView[]; files: Record<string, Fi
     list.push(share);
   }
   for (const [path, shares] of groups) {
-    rows.push({ kind: "group", key: `g:${path}`, path, shares: shares.length });
+    const matched: Array<{ share: ShareView; files: FileView[]; counts: ShareCounts }> = [];
     for (const share of shares) {
       const files = input.files[share.id] ?? [];
+      const counts = shareCounts(files, input.userPaused, share.paused, missing, releasing);
+      if (shareMatchesFilter(share, counts, filter)) matched.push({ share, files, counts });
+    }
+    if (!matched.length) continue;
+    rows.push({ kind: "group", key: `g:${path}`, path, shares: matched.length });
+    for (const { share, files, counts } of matched) {
       const expanded = input.expanded[share.id] ?? share.summary.status !== "completed";
-      rows.push({ kind: "share", key: `s:${share.id}`, share, counts: shareCounts(files, input.userPaused, share.paused, missing, releasing), expanded });
+      rows.push({ kind: "share", key: `s:${share.id}`, share, counts, expanded });
       if (expanded) for (const file of files) {
+        if (!fileMatchesFilter(file, filter)) continue;
         const display = displayPath(file.relativePath);
         const slash = display.lastIndexOf("/");
         rows.push({ kind: "file", key: `f:${file.id}`, shareId: share.id, file, name: slash >= 0 ? display.slice(slash + 1) : display, path: display,
@@ -142,6 +164,41 @@ export function buildRows(input: { shares: ShareView[]; files: Record<string, Fi
     }
   }
   return rows;
+}
+
+// 按列表显示顺序查找下一条失败、需核对或扫描失败的任务（支持回绕）；折叠中的分享一并返回 shareId 以便自动展开。
+export function nextAttentionTarget(
+  shares: readonly ShareView[],
+  files: Readonly<Record<string, FileView[]>>,
+  currentKey: string | null,
+): { key: string; expandShareId?: string } | null {
+  const groups = new Map<string, ShareView[]>();
+  for (const share of shares) {
+    let list = groups.get(share.outputRoot);
+    if (!list) { list = []; groups.set(share.outputRoot, list); }
+    list.push(share);
+  }
+  let pos = 0, currentPos = -1;
+  const targets: Array<{ pos: number; key: string; expandShareId?: string }> = [];
+  for (const group of groups.values()) {
+    for (const share of group) {
+      const shareKey = `s:${share.id}`;
+      if (shareKey === currentKey) currentPos = pos;
+      if (!share.cancelled && share.scanStatus === "failed") targets.push({ pos, key: shareKey });
+      pos++;
+      for (const file of files[share.id] ?? []) {
+        const fileKey = `f:${file.id}`;
+        if (fileKey === currentKey) currentPos = pos;
+        if (!file.cancelled && (file.state === "failed" || file.state === "needs_attention")) {
+          targets.push({ pos, key: fileKey, expandShareId: share.id });
+        }
+        pos++;
+      }
+    }
+  }
+  if (!targets.length) return null;
+  const picked = targets.find(item => item.pos > currentPos) ?? targets[0]!;
+  return picked.expandShareId ? { key: picked.key, expandShareId: picked.expandShareId } : { key: picked.key };
 }
 
 // 选中行离开可见区时才滚动，偏移限制在有效范围内；自动跟随时可在底部保留少量前瞻行。
@@ -319,6 +376,7 @@ export function describeEvent(event: RuntimeEvent, names: NameLookup): LogLine |
       if (kind === "setActiveFiles") return { icon: "●", tone: "done", text: text.activeFiles };
       if (kind === "setLanguage") return { icon: "●", tone: "done", text: text.language(LOCALE_NAMES[locale()]) };
       if (kind === "setExistingFiles") return { icon: "●", tone: "done", text: text.existingFiles(t().settings.existingModes[(event.mode ?? "rename") as keyof Messages["settings"]["existingModes"]] ?? event.mode ?? "") };
+      if (kind === "setAutoRelease") return { icon: "●", tone: "done", text: text.autoRelease(event.mode === "on") };
       return null;
     }
     case "command_failed": return { icon: "✗", tone: "error", text: text.failed(why()) };

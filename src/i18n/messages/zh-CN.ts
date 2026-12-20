@@ -58,6 +58,8 @@ export const zhCN = {
                          设置界面语言（默认 auto，跟随系统）
   config --existing <rename|skip-size|skip-checksum>
                          设置已有同名文件的处理方式（默认 rename：保留两份）
+  config --auto-release <on|off>
+                         设置交付完成后是否自动释放云端副本（默认 off）
   retry <任务ID>         开启新的有限重试周期
   cancel <任务ID>        停止调度并保留资源
 `,
@@ -78,6 +80,7 @@ export const zhCN = {
     savedOutput: (moved: number) => `已保存默认下载目录${moved ? `；${moved} 个尚未开始的分享改用新目录` : ""}；已开始或已完成的分享保留原目录。`,
     savedLanguage: (name: string) => `已保存界面语言：${name}。`,
     savedExistingFiles: (mode: string) => `已保存同名文件处理方式：${mode}。`,
+    savedAutoRelease: (enabled: boolean): string => enabled ? "已开启交付后自动释放云端副本；已完成的任务记录与本地文件保留。" : "已关闭交付后自动释放云端副本；云盘空间不足时仍会按需回收。",
     cancelled: "已取消未完成工作；本地文件、云端副本和操作记录均保留。",
     retried: "已安排重试；已完成版本保持不变，未知操作仍需先核对。",
     logPath: (path: string) => `日志文件：${path}`,
@@ -265,6 +268,8 @@ export const zhCN = {
     activeFiles: "同时下载的文件数已更新，名额空出时生效",
     language: (name: string) => `界面语言已切换为 ${name}`,
     existingFiles: (mode: string) => `同名文件处理方式：${mode}`,
+    autoRelease: (enabled: boolean): string => enabled ? "已开启交付后自动释放云端副本" : "已关闭交付后自动释放云端副本",
+    noAttention: "没有失败或需要处理的任务",
     passCode: (target: string) => `已更新 ${target} 的提取码，重新扫描`,
     failed: (reason: string) => `操作失败：${reason}`,
   },
@@ -281,12 +286,14 @@ export const zhCN = {
 
   main: {
     empty: "还没有任务。复制包含链接和提取码的分享文本，或按 a 粘贴。",
+    emptyFiltered: (filter: string) => `当前筛选（${filter}）下没有任务，按 v 切换筛选。`,
     noEvents: "暂无事件",
     stopping: "正在停止并保存进度…（再按 Ctrl+C 立即退出）",
     groupShares: (count: number) => `${count} 个分享`,
     scanning: "扫描中…",
     enterPassCode: "按 Enter 输入提取码",
     completed: (done: number, total: number) => `${done}/${total} 完成`,
+    remaining: (size: string, eta: string | null) => eta ? `剩余 ${size} ~${eta}` : `剩余 ${size}`,
     counts: { downloading: "下载中", transferring: "转存中", saved: "已转存", paused: "暂停", queued: "排队", failed: "失败", waiting: "等待", cancelled: "已取消", releasing: "释放中", missing: "本地缺失" },
     shareCancelled: " · 分享已取消",
     sharePaused: " · 已暂停",
@@ -297,7 +304,7 @@ export const zhCN = {
     details: "详情", passCode: "提取码", retry: "重试", retryAll: "重试/全部", cancel: "取消",
     // 单项与全部合写：有暂停时 P 是全部开始，写明“全部开始”。
     pauseAll: (selectedPaused: boolean, anyPaused: boolean) => `${selectedPaused ? "继续" : "暂停"}/${anyPaused ? "全部开始" : "全部"}`, releaseAll: "释放/全部", folder: "目录",
-    paste: "粘贴", settings: "设置", follow: (on: boolean): string => on ? "跟随:开" : "跟随:关", log: (expanded: boolean): string => expanded ? "收起日志" : "展开日志", quit: "退出", confirm: "确认", back: "返回", submit: "提交", releaseCopy: "释放云端副本", openFolder: "打开目录",
+    paste: "粘贴", settings: "设置", filter: (mode: "all" | "open" | "failed"): string => mode === "all" ? "全部" : mode === "open" ? "未完成" : "失败", follow: (on: boolean): string => on ? "跟随:开" : "跟随:关", log: (expanded: boolean): string => expanded ? "收起日志" : "展开日志", quit: "退出", confirm: "确认", back: "返回", submit: "提交", releaseCopy: "释放云端副本", openFolder: "打开目录",
     save: "保存", discard: "放弃", select: "选择", adjust: "调整", view: "查看", edit: "修改", toggle: "切换", reauthorize: "重新授权", logout: "登出", confirmLogout: "确认登出",
   },
 
@@ -366,7 +373,7 @@ export const zhCN = {
 
   settings: {
     title: "设置",
-    account: "账号", output: "下载目录", clipboard: "剪贴板监听", connections: "下载连接数", activeFiles: "同时下载文件数", existingFiles: "同名文件", language: "语言", about: "关于",
+    account: "账号", output: "下载目录", clipboard: "剪贴板监听", connections: "下载连接数", activeFiles: "同时下载文件数", existingFiles: "同名文件", language: "语言", autoRelease: "自动释放副本", about: "关于",
     existingModes: { rename: "保留两份", "skip-size": "大小相同跳过", "skip-checksum": "校验相同跳过" },
     existingFilesNote: "下载前遇到已有同名文件：保留两份、大小相同跳过，或大小与 GCID 校验值都相同才跳过；不一致时保留两份",
     accountNote: "按 Enter 查看账号、会员、容量与授权权限，可重新授权或登出",
@@ -376,6 +383,7 @@ export const zhCN = {
     connectionsNote: (max: number, fallback: number) => `单个文件同时使用的连接数，1–${max}，默认 ${fallback}；从下一个文件开始生效`,
     activeFilesNote: (max: number, fallback: number, paid: number) => `1–${max}，默认 ${fallback}；会员最多 ${paid} 个，免费账号只能 1 个；名额空出时生效`,
     languageNote: "界面文字的语言；跟随系统时按系统语言选择，其他语言使用英文",
+    autoReleaseNote: "本地校验交付完成后自动删除云端副本，保留已完成记录与本地文件；关闭时仅在云盘空间不足时回收",
     notSet: "未设置",
     on: "● 开", off: "○ 关",
     effective: (count: number, reason: string) => `  实际 ${count} · ${reason}`,

@@ -43,6 +43,7 @@ export function mockSnapshot(): TuiSnapshot {
       membership: { tier: "paid", type: "platinum", expire: Date.parse("2027-01-01T00:00:00Z") } },
     language: "auto",
     existingFiles: "rename",
+    autoRelease: false,
   };
 }
 

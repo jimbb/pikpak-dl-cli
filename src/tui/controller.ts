@@ -27,6 +27,8 @@ export type TuiSnapshot = {
   language: LanguageSetting;
   // 已有同名文件的处理方式。
   existingFiles: ExistingFileMode;
+  // 交付完成后是否自动释放云端副本。
+  autoRelease: boolean;
 };
 // 账号页的资料（improve-account-login 决策 5）：读不到的部分为 null。
 export type AccountView = { id: string; name: string | null; email: string | null; scopes: string[] | null; membership: Membership | null };

@@ -9,7 +9,10 @@ import { DownloadError } from "./download-error";
 import type { Lease, UrlLease } from "./lease";
 import { NodeAvailability } from "./availability";
 
-const SAVE_EVERY = 4n * 1048576n;
+// 中间检查点采用字节+时间自适应：高速连接满 16 MiB 才中间刷盘（分块完成仍立即保存并入前缀），慢速连接满 4 MiB 且距上次保存 ≥2.5 秒时保存。
+const SAVE_BYTES_MIN = 4n * 1048576n, SAVE_BYTES_MAX = 16n * 1048576n, SAVE_INTERVAL_MS = 2_500;
+// 账号未因限流降并发时以 300 ms 间隔快速拉起连接，曾降并发时保持 1000 ms 保守间隔。
+const HEALTHY_RAMP_MS = 300, THROTTLED_RAMP_MS = 1_000;
 // 失败预算（决策 8）：同一分块连续 3 次请求没有收到新字节就失败，或全文件连续 6 次这样的请求失败且期间没有分块完成。
 // 收到过新字节的请求断开时预算清零：CDN 单连接只有几十 KiB/s，一个 8 MiB 分块要几分钟，只在分块完成时清零的话，
 // 长时间下载中零星的断线会累计到预算上限，整个文件随之停下（fix-concurrent-download-disconnects）。
@@ -78,11 +81,12 @@ export async function downloadSegmented(options: SegmentedDownload): Promise<{ g
   options.progress(plan.received());
 
   const now = options.now ?? Date.now;
-  const gate = new ConnectionGate(options.connections, now, options.startConnections ?? options.connections);
+  const startConnections = options.startConnections ?? options.connections;
+  const gate = new ConnectionGate(options.connections, now, startConnections, startConnections < options.connections ? THROTTLED_RAMP_MS : HEALTHY_RAMP_MS);
   options.onConcurrency?.(gate.current);
   const stop = new AbortController(), combined = AbortSignal.any([signal, stop.signal]);
   const active = new Set<Promise<void>>();
-  let failure: unknown = null, unsaved = 0n;
+  let failure: unknown = null, unsaved = 0n, lastSaveAt = now();
   const fail = (error: unknown) => { if (failure === null) { failure = error; stop.abort(error); } };
 
   // 保存周期（决策 4）：取区间快照 → sync → 把快照中已完成的队头分块读回、核对并并入前缀 → 一条语句写入任务库。
@@ -90,7 +94,7 @@ export async function downloadSegmented(options: SegmentedDownload): Promise<{ g
   // fold 为 false 时只保存区间、不读回并入前缀：停止时用它，多个文件同时停止也不必各自读回最多 64 MiB；
   // 区间留在检查点里，下次启动时核对。停止开始后，正在进行的并入也在下一个分块处结束。
   const saveOnce = async (fold = true) => {
-    unsaved = 0n;
+    unsaved = 0n; lastSaveAt = now();
     const snapshot = plan.ranges();
     await local.sync();
     for (let head = plan.head(); fold && head && !combined.aborted; head = plan.head()) {
@@ -159,7 +163,10 @@ export async function downloadSegmented(options: SegmentedDownload): Promise<{ g
         ...(options.headerTimeoutMs === undefined ? {} : { headerTimeoutMs: options.headerTimeoutMs }),
         ...(options.stallTimeoutMs === undefined ? {} : { stallTimeoutMs: options.stallTimeoutMs }),
         onAccepted: () => { gate.confirmProbe(); options.lease.succeeded(); availability.accepted(); },
-        onBytes: count => { availability.received(); unsaved += BigInt(count); options.progress(plan.received()); if (unsaved >= SAVE_EVERY) requestSave(); } });
+        onBytes: count => {
+          availability.received(); unsaved += BigInt(count); options.progress(plan.received());
+          if (unsaved >= SAVE_BYTES_MAX || (unsaved >= SAVE_BYTES_MIN && now() - lastSaveAt >= SAVE_INTERVAL_MS)) requestSave();
+        } });
       plan.release(chunk);
       if (outcome.kind === "complete") { completed(chunk); return; }
       if (outcome.kind === "ignored") { await outcome.response.body?.cancel().catch(() => {}); throw new SequentialFallback(); }

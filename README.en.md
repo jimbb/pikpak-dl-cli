@@ -141,6 +141,8 @@ The icon in front of a name shows where the file is now:
 | `x` / `X` | Release the cloud copies of the selected item, or delete a task with no cloud copy (including unsaved unfinished tasks); release the cloud copies of all completed and cancelled tasks (both ask for confirmation) |
 | `o` | Open the download folder |
 | `a` | Paste share text |
+| `v` | Cycle list filter: all / open / failed & waiting (keeps full share summary counts) |
+| `e` | Jump to the next failed, needs-attention, or scan-failed task (expands collapsed shares automatically) |
 | `f` | Toggle auto-scroll following the active task (on by default; pauses when scrolling manually and jumps back when re-enabled) |
 | `l` | Expand or collapse the event area |
 | `s` | Settings |
@@ -183,6 +185,7 @@ Press `s` to open Settings:
 - **Concurrent files**: 1–5, default 1. Members get up to 5; free accounts only 1.
 - **Existing files**: use ←→ to choose what to do when a same-named local file exists: keep both (default), skip by size, or skip by checksum (size and GCID); different content keeps both.
 - **Language**: use ←→ to switch between System, 简体中文, English and 日本語. The interface switches to the new language right away.
+- **Auto-release copy**: when on, cloud copies are automatically deleted in the background right after verified local delivery (completed records and local files are kept); when off, copies are reclaimed only when cloud space runs low.
 
 <p align="center">
   <img src="docs/images/en/settings.svg" alt="Settings: download folder, clipboard watch, connections, concurrent files and language" width="820">
@@ -209,6 +212,7 @@ When output is redirected or it runs in a script, the full-screen interface does
 .\pikpak-dl-cli-windows-x64.exe config --files 3
 .\pikpak-dl-cli-windows-x64.exe config --language en         # Interface language: auto, zh-CN, en, ja
 .\pikpak-dl-cli-windows-x64.exe config --existing skip-checksum  # Existing files: rename, skip-size, skip-checksum
+.\pikpak-dl-cli-windows-x64.exe config --auto-release on         # Auto-release cloud copy after delivery: on, off
 .\pikpak-dl-cli-windows-x64.exe logout                      # Remove the tokens and keep tasks
 ```
 

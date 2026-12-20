@@ -14,6 +14,7 @@ import { publishVerified, reconcilePublication, hashFile, type PublishFileDiagno
 import { originalLink, secureDownloadUrl } from "../download/original-link";
 import { configuredConnections } from "../download/connections";
 import { configuredActiveFiles } from "./active-files";
+import { configuredAutoRelease } from "./auto-release";
 import { collectShareAccess } from "../auth/share-access";
 import type { AccountTier } from "../pikpak/tier";
 import { scanBlockingPauses } from "../state/model";
@@ -58,6 +59,8 @@ export class Engine {
   private readonly releasingShares = new Set<string>();
   private readonly stoppingShares = new Set<string>();
   private readonly releases = new Set<Promise<void>>();
+  private readonly autoReleasing = new Set<string>();
+  private autoReleaseQueued = false;
   // 云端操作锁（add-task-controls 决策 4）：自动回收与手动释放依次执行，不会同时为同一份副本发出删除。
   private cloudQueue: Promise<unknown> = Promise.resolve();
   // 转存锁（presave-on-intake 决策 2）：预先转存与串行步骤的转存依次进行，空间计划不会把同一份剩余容量分给两个文件。
@@ -278,6 +281,51 @@ export class Engine {
   releasingShareIds(): string[] { return this.excludedShares(); }
   // 等待后台释放在安全点结束（会话停止时信号已中断）。
   async settleReleases(): Promise<void> { await Promise.allSettled([...this.releases]); }
+  // 交付完成后自动批量释放已完成任务的云端副本（仅删云端副本，保留已完成任务记录，不阻塞下载且失败不暂停队列）。
+  autoRelease(signal: AbortSignal): void {
+    if (!configuredAutoRelease(this.store) || signal.aborted || this.blocked || this.autoReleaseQueued) return;
+    this.autoReleaseQueued = true;
+    const done = this.exclusive(async () => {
+      this.autoReleaseQueued = false;
+      if (!configuredAutoRelease(this.store) || signal.aborted || this.blocked) return;
+      const account = this.drive.accountId;
+      const free = (fileId: string) => !this.pool.has(fileId) && fileId !== this.stepTarget?.fileId && fileId !== this.presaveTarget?.fileId && !this.releasing.has(fileId);
+      const batch: Array<{ copyId: string; fileId: string; size: bigint }> = [];
+      let after: { completedAt: bigint; remoteId: string } | undefined;
+      while (true) {
+        const page = this.store.candidates(account, after);
+        if (!page.length) break;
+        for (const candidate of page) {
+          if (!candidate.evidence || this.autoReleasing.has(candidate.id) || !free(candidate.fileId)) continue;
+          batch.push({ copyId: candidate.id, fileId: candidate.fileId, size: candidate.size });
+        }
+        const last = page.at(-1)!;
+        after = { completedAt: last.completedAt, remoteId: last.remoteId };
+      }
+      if (!batch.length) return;
+      for (const item of batch) { this.autoReleasing.add(item.copyId); this.releasing.add(item.fileId); }
+      try {
+        const outcomes = await this.space.releaseMany(batch.map(item => ({ copyId: item.copyId, fileId: item.fileId })), signal);
+        for (const item of batch) {
+          const outcome = outcomes.get(item.copyId);
+          if (!outcome) continue;
+          if (outcome.outcome === "released") this.event({ type: "copy_released", id: item.fileId, bytes: item.size });
+          else if (outcome.outcome === "missing") this.event({ type: "copy_missing", id: item.fileId });
+          else if (outcome.outcome === "changed") this.event({ type: "copy_release_skipped", id: item.fileId, reason: "copy_changed" });
+          else if (outcome.outcome === "denied") this.log("WARN", "auto_release.denied", { file: item.fileId, providerReason: outcome.reason });
+          else if (outcome.outcome === "failed") this.log("WARN", "auto_release.failed", { file: item.fileId, ...describeErrorForLog(outcome.error) });
+        }
+      } catch (error) {
+        if (!signal.aborted) this.log("WARN", "auto_release.failed", { ...describeErrorForLog(error) });
+      } finally {
+        for (const item of batch) { this.autoReleasing.delete(item.copyId); this.releasing.delete(item.fileId); }
+        this.event({ type: "release_finished" });
+      }
+    }).catch(() => {}).finally(() => {
+      this.releases.delete(done);
+    });
+    this.releases.add(done);
+  }
   // 已有同名文件：按配置比较大小或校验值，一致时直接标记完成（不转存、不下载、不覆盖）；不一致则按原流程保留两份。
   private async skipExisting(file: FileRecord, signal: AbortSignal): Promise<boolean> {
     const mode = configuredExistingFiles(this.store);
@@ -511,8 +559,8 @@ export class Engine {
         this.store.prepareSave(account, file.id);
         const current = this.store.file(account, file.id);
         if (await this.skipExisting(current, signal)) return true;
-        // 先核对来源再计划空间：来源已不可用时不为它回收副本。
-        await this.restore.checkSource(current, signal);
+        // 先核对来源再计划空间：来源已不可用时不为它回收副本，并把校验结果复用给随后的 ensure。
+        const verified = await this.restore.checkSource(current, signal);
         const space = await this.exclusive(() => this.space.ensure(current.size, signal));
         if (space === "too_large") { this.store.fileError(account, file.id, "file_exceeds_cloud_capacity"); return true; }
         if (space !== "ready") {
@@ -524,7 +572,7 @@ export class Engine {
         const fresh = this.store.file(account, file.id);
         if (fresh.cancelled || this.store.share(account, fresh.shareId).cancelled) return true;
         this.event({ type: "presaving", id: file.id });
-        await this.restore.ensure(fresh, signal);
+        await this.restore.ensure(fresh, signal, verified);
         // 不写入事件区（转存开始时已有一条），界面据此刷新云盘容量。
         this.event({ type: "presaved", id: file.id });
         return true;
@@ -594,14 +642,15 @@ export class Engine {
           const target = file;
           const saved = await this.saving(signal, async () => {
             const previous = this.store.operationFor(account, target.id, "restore");
+            let verified = null;
             if (!previous?.payload.sent) {
-              await this.restore.checkSource(target, signal);
+              verified = await this.restore.checkSource(target, signal);
               const space = await this.exclusive(() => this.space.ensure(target.size, signal));
               if (space !== "ready") return space;
             }
             const fresh = this.store.file(account, target.id);
             if (fresh.cancelled || this.store.share(account, fresh.shareId).cancelled) return null;
-            return this.restore.ensure(fresh, signal);
+            return this.restore.ensure(fresh, signal, verified);
           });
           if (saved === null) return true;
           if (saved === "too_large") { this.store.fileError(account, file.id, "file_exceeds_cloud_capacity"); return true; }

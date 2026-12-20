@@ -54,6 +54,8 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
                          Set the interface language (default auto: follow the system)
   config --existing <rename|skip-size|skip-checksum>
                          Set how existing local files are handled (default rename: keep both)
+  config --auto-release <on|off>
+                         Auto-release cloud copies after verified delivery (default off)
   retry <task ID>        Start a new limited retry cycle
   cancel <task ID>       Stop scheduling and keep resources
 `,
@@ -74,6 +76,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     savedOutput: moved => `Saved the default download folder${moved ? `; ${moved} share(s) not yet started now use it` : ""}. Shares already started or completed keep their folder.`,
     savedLanguage: name => `Saved interface language: ${name}.`,
     savedExistingFiles: mode => `Saved existing-file handling: ${mode}.`,
+    savedAutoRelease: enabled => enabled ? "Auto-release cloud copies after verified delivery is on; completed records and local files are kept." : "Auto-release cloud copies is off; copies will still be reclaimed when cloud space runs low.",
     cancelled: "Cancelled the unfinished work. Local files, cloud copies and operation records are kept.",
     retried: "Retry scheduled. Completed versions stay unchanged; unknown operations still need to be checked first.",
     logPath: path => `Log file: ${path}`,
@@ -261,6 +264,8 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     activeFiles: "Concurrent files updated; takes effect when a slot frees up",
     language: name => `Interface language switched to ${name}`,
     existingFiles: mode => `Existing-file handling: ${mode}`,
+    autoRelease: enabled => enabled ? "Auto-release cloud copies turned on" : "Auto-release cloud copies turned off",
+    noAttention: "No failed or needs-attention tasks",
     passCode: target => `Pass code updated for ${target}; scanning again`,
     failed: reason => `Operation failed: ${reason}`,
   },
@@ -277,12 +282,14 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
 
   main: {
     empty: "No tasks yet. Copy a share text with the link and pass code, or press a to paste.",
+    emptyFiltered: filter => `No tasks match filter (${filter}). Press v to switch.`,
     noEvents: "No events yet",
     stopping: "Stopping and saving progress… (press Ctrl+C again to quit now)",
     groupShares: count => `${count} share(s)`,
     scanning: "Scanning…",
     enterPassCode: "press Enter to type the pass code",
     completed: (done, total) => `${done}/${total} done`,
+    remaining: (size, eta) => eta ? `${size} left ~${eta}` : `${size} left`,
     counts: { downloading: "downloading", transferring: "saving", saved: "saved", paused: "paused", queued: "queued", failed: "failed", waiting: "waiting", cancelled: "cancelled", releasing: "releasing", missing: "missing locally" },
     shareCancelled: " · share cancelled",
     sharePaused: " · paused",
@@ -292,7 +299,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
   keys: {
     details: "info", passCode: "code", retry: "retry", retryAll: "retry/all", cancel: "cancel",
     pauseAll: (selectedPaused, anyPaused) => selectedPaused ? "resume/all" : anyPaused ? "pause/all" : "pause/all", releaseAll: "release/all", folder: "dir",
-    paste: "paste", settings: "set", follow: on => on ? "follow:on" : "follow:off", log: expanded => expanded ? "collapse log" : "expand log", quit: "quit", confirm: "confirm", back: "back", submit: "submit", releaseCopy: "release cloud copy", openFolder: "open folder",
+    paste: "paste", settings: "set", filter: mode => mode === "all" ? "all" : mode === "open" ? "open" : "failed", follow: on => on ? "follow:on" : "follow:off", log: expanded => expanded ? "collapse log" : "expand log", quit: "quit", confirm: "confirm", back: "back", submit: "submit", releaseCopy: "release cloud copy", openFolder: "open folder",
     save: "save", discard: "discard", select: "select", adjust: "adjust", view: "view", edit: "edit", toggle: "toggle", reauthorize: "authorize again", logout: "sign out", confirmLogout: "sign out",
   },
 
@@ -361,7 +368,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
 
   settings: {
     title: "Settings",
-    account: "Account", output: "Download folder", clipboard: "Clipboard watch", connections: "Connections", activeFiles: "Concurrent files", existingFiles: "Existing files", language: "Language", about: "About",
+    account: "Account", output: "Download folder", clipboard: "Clipboard watch", connections: "Connections", activeFiles: "Concurrent files", existingFiles: "Existing files", language: "Language", autoRelease: "Auto-release copy", about: "About",
     existingModes: { rename: "keep both", "skip-size": "skip by size", "skip-checksum": "skip by checksum" },
     existingFilesNote: "When a local file with the same name exists: keep both, skip if size matches, or skip only if size and GCID checksum match; different content keeps both",
     accountNote: "Enter: account, membership, quota, permissions; authorize again or sign out",
@@ -371,6 +378,7 @@ Usage: pikpak-dl-cli                  Open the full-screen interface in an inter
     connectionsNote: (max, fallback) => `Connections per file, 1–${max}, default ${fallback}; takes effect from the next file`,
     activeFilesNote: (max, fallback, paid) => `1–${max}, default ${fallback}; members up to ${paid}, free accounts 1; applies when a slot is free`,
     languageNote: "System follows the OS language; other languages fall back to English",
+    autoReleaseNote: "Delete cloud copies right after verified local delivery (keeps completed records and local files); off reclaims only when cloud space runs low",
     notSet: "Not set",
     on: "● on", off: "○ off",
     effective: (count, reason) => `  effective ${count} · ${reason}`,

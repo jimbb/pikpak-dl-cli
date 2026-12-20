@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { Theme, Tone } from "./theme";
 import type { TuiSnapshot } from "./controller";
 import { formatBytes, formatDuration, formatSpeed, truncateMiddle } from "./format";
-import { explain, locationMark, needsPassCode, shareLocation, shareScanning, type ListRow, type Location, type Row, type ShareCounts } from "./view-model";
+import { explain, locationMark, needsPassCode, shareLocation, shareScanning, type ListRow, type Location, type Row, type ShareCounts, type TaskFilter } from "./view-model";
 import { Banners, Bar, Header, Keys, Rule, SpinnerGlyph, bannerLines, boxHighlight, creditLabel, textHighlight } from "./parts";
 import { t } from "../i18n";
 import { scanBlockingPauses } from "../state/model";
@@ -30,20 +30,22 @@ function LocationMark({ location, theme, selected }: { location: Location; theme
 
 // 选中行的全部文字都改用选中调色板，保证在选中背景上可读。
 // failure：扫描失败的原因；passCode：可以按 Enter 补填提取码（fix-share-pass-code-waiting 决策 3）。
-function CountsText({ counts, theme, scanning, failure, passCode, cancelled, paused, selected, animate }: { counts: ShareCounts; theme: Theme; scanning: boolean; failure: string | null; passCode: boolean;
-  cancelled: boolean; paused: boolean; selected: boolean; animate: boolean }) {
+function CountsText({ counts, theme, scanning, failure, passCode, cancelled, paused, selected, animate, remaining = counts.remainingBytes, rate = 0 }: { counts: ShareCounts; theme: Theme; scanning: boolean; failure: string | null; passCode: boolean;
+  cancelled: boolean; paused: boolean; selected: boolean; animate: boolean; remaining?: bigint; rate?: number }) {
   const paint = (tone: Tone) => theme.paint(tone, selected);
   const part = (value: number, text: string, tone: Tone) => value > 0 ? <Text {...paint(tone)}> · {value} {text}</Text> : null;
   const text = t().main, label = text.counts;
   const failed = failure !== null && <Text><Text {...paint("error")}>{counts.total ? " · " : "  "}✗ {failure}</Text>{passCode && <Text {...paint("key")}> · {text.enterPassCode}</Text>}</Text>;
   if (scanning && counts.total === 0) return <Text {...paint("scan")}>  {animate && <SpinnerGlyph suffix=" " />}{text.scanning}</Text>;
   if (failed && counts.total === 0) return failed;
+  const eta = remaining > 0n && rate > 0 ? formatDuration(Number(remaining) / rate) : null;
   return (
     <Text>
       <Text {...paint(counts.completed === counts.total && counts.total > 0 ? "done" : "text")}>  {text.completed(counts.completed, counts.total)}</Text>
       {part(counts.downloading, label.downloading, "active")}{part(counts.transferring, label.transferring, "transfer")}{part(counts.saved, label.saved, "cloud")}{part(counts.paused, label.paused, "warning")}
       {part(counts.queued, label.queued, "muted")}{part(counts.failed, label.failed, "error")}{part(counts.waiting, label.waiting, "warning")}{part(counts.cancelled, label.cancelled, "muted")}
       {part(counts.releasing, label.releasing, "transfer")}{part(counts.missing, label.missing, "warning")}
+      {remaining > 0n && <Text {...paint("muted")}> · {text.remaining(formatBytes(remaining), eta)}</Text>}
       {cancelled && <Text {...paint("muted")}>{text.shareCancelled}</Text>}
       {paused && !cancelled && <Text {...paint("warning")}>{text.sharePaused}</Text>}
       {failed}
@@ -82,8 +84,11 @@ function FileStatus({ row, snapshot, theme, selected }: { row: Extract<Row, { ki
   return <Text {...paint(row.look.tone)} wrap="truncate-end">{row.look.label}</Text>;
 }
 
+export type FileProgressMeta = { shareId: string; checkpoint: bigint; size: bigint };
+export type ShareProgressSummary = { extraBytes: bigint; rate: number };
+
 // animate 为 true 时，正在执行的文件与扫描中的分享由叶子组件独立订阅 120 ms 旋转帧，避免整屏重绘。
-export function RowLine({ row, selected, snapshot, theme, columns, animate = false }: { row: ListRow; selected: boolean; snapshot: TuiSnapshot; theme: Theme; columns: number; animate?: boolean }) {
+export function RowLine({ row, selected, snapshot, theme, columns, animate = false, shareProgress }: { row: ListRow; selected: boolean; snapshot: TuiSnapshot; theme: Theme; columns: number; animate?: boolean; shareProgress?: ShareProgressSummary | undefined }) {
   if (row.kind === "group") {
     // 分组行：青色粗线夹住的本地下载目录，后接分享数；分享行比它缩进一级。路径过长时从中间省略。
     return (
@@ -94,6 +99,8 @@ export function RowLine({ row, selected, snapshot, theme, columns, animate = fal
     );
   }
   if (row.kind === "share") {
+    const extra = shareProgress?.extraBytes ?? 0n;
+    const remaining = row.counts.remainingBytes > extra ? row.counts.remainingBytes - extra : 0n;
     return (
       <Box {...boxHighlight(theme.selection, selected)}>
         <Box flexShrink={1}>
@@ -102,6 +109,7 @@ export function RowLine({ row, selected, snapshot, theme, columns, animate = fal
             <LocationMark location={shareLocation(row.counts)} theme={theme} selected={selected} />
             <Text {...theme.paint("strong", selected)} bold {...textHighlight(theme.selection, selected)}>{t().quote(row.share.title ?? row.share.id)}</Text>
             <CountsText counts={row.counts} theme={theme} scanning={shareScanning(row.share)} cancelled={row.share.cancelled} paused={row.share.paused} selected={selected} animate={animate}
+              remaining={remaining} rate={shareProgress?.rate ?? 0}
               failure={row.share.scanStatus === "failed" && !row.share.cancelled ? explain(row.share.lastError ?? "scan_failed").reason : null} passCode={needsPassCode(row.share)} />
           </Text>
         </Box>
@@ -124,10 +132,10 @@ export function RowLine({ row, selected, snapshot, theme, columns, animate = fal
 }
 
 const clock = (at: number) => new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
-// logHint：在事件区上方的分隔线右侧提示 f 自动跟随状态与 l 展开或收起事件区（只在主面板可用时显示）；按键提示行已没有空间。
-export function MainPanel({ snapshot, rows, selected, offset, pinned = null, size, theme, overlay, overlayLines = 0, logExpanded = false, autoScroll = true, logHint = false, keys }: {
+// logHint：在事件区上方的分隔线右侧提示 v 筛选、f 自动跟随状态与 l 展开或收起事件区（只在主面板可用时显示）；按键提示行已没有空间。
+export function MainPanel({ snapshot, rows, selected, offset, pinned = null, size, theme, overlay, overlayLines = 0, logExpanded = false, autoScroll = true, filter = "all", fileMeta, logHint = false, keys }: {
   snapshot: TuiSnapshot; rows: ListRow[]; selected: number; offset: number; pinned?: Extract<Row, { kind: "share" }> | null; size: Size; theme: Theme;
-  overlay?: ReactNode; overlayLines?: number; logExpanded?: boolean; autoScroll?: boolean; logHint?: boolean; keys: Array<[string, string]>;
+  overlay?: ReactNode; overlayLines?: number; logExpanded?: boolean; autoScroll?: boolean; filter?: TaskFilter; fileMeta?: ReadonlyMap<string, FileProgressMeta>; logHint?: boolean; keys: Array<[string, string]>;
 }) {
   const { listHeight, eventLines } = panelLayout(size, snapshot, overlayLines, logExpanded);
   const width = size.columns - 2;
@@ -136,8 +144,23 @@ export function MainPanel({ snapshot, rows, selected, offset, pinned = null, siz
   const working = !snapshot.stopping && !snapshot.userPaused && !snapshot.systemPause;
   const scanning = !snapshot.stopping && !(snapshot.systemPause && scanBlockingPauses.includes(snapshot.systemPause.reason));
   const moving = (row: ListRow) => row.kind === "file" ? working && !!row.look.active : row.kind === "share" && scanning && shareScanning(row.share) && row.counts.total === 0;
+  // 只遍历当前活跃进度项（通常 1–5 项）汇总各分享的实时已下增量与速度，避免大列表每帧全量扫描。
+  const shareProgress = new Map<string, ShareProgressSummary>();
+  if (working && fileMeta) {
+    for (const [fileId, prog] of Object.entries(snapshot.progress)) {
+      const meta = fileMeta.get(fileId);
+      if (!meta) continue;
+      const capped = prog.bytes > meta.size ? meta.size : prog.bytes;
+      const delta = capped > meta.checkpoint ? capped - meta.checkpoint : 0n;
+      const entry = shareProgress.get(meta.shareId) ?? { extraBytes: 0n, rate: 0 };
+      entry.extraBytes += delta;
+      if (prog.rate != null && prog.rate > 0) entry.rate += prog.rate;
+      shareProgress.set(meta.shareId, entry);
+    }
+  }
   const showPinned = pinned !== null && listHeight >= 2;
   const visible = rows.slice(offset, offset + (showPinned ? listHeight - 1 : listHeight));
+  const emptyText = filter !== "all" && snapshot.shares.length > 0 ? t().main.emptyFiltered(t().keys.filter(filter)) : t().main.empty;
   return (
     <Box flexDirection="column" height={size.rows} paddingX={1}>
       <Header snapshot={snapshot} theme={theme} width={width} />
@@ -145,16 +168,20 @@ export function MainPanel({ snapshot, rows, selected, offset, pinned = null, siz
       <Rule width={width} theme={theme} />
       <Box flexDirection="column" height={listHeight}>
         {rows.length === 0
-          ? <Text {...theme.paint("muted")}>{t().main.empty}</Text>
+          ? <Text {...theme.paint("muted")}>{emptyText}</Text>
           : <>
-              {showPinned && <RowLine key={`pin:${pinned.key}`} row={pinned} selected={false} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(pinned)} />}
+              {showPinned && <RowLine key={`pin:${pinned.key}`} row={pinned} selected={false} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(pinned)} shareProgress={shareProgress.get(pinned.share.id)} />}
               {visible.map((row, index) =>
-                <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(row)} />)}
+                <RowLine key={row.key} row={row} selected={offset + index === selected} snapshot={snapshot} theme={theme} columns={size.columns} animate={moving(row)}
+                  {...(row.kind === "share" ? { shareProgress: shareProgress.get(row.share.id) } : {})} />)}
             </>}
       </Box>
       {overlay}
       <Rule width={width} theme={theme} {...logHint && !snapshot.stopping ? {
         label: [
+          { text: "v", tone: "key" },
+          { text: ` ${t().keys.filter(filter)}`, tone: filter === "all" ? "muted" : "warning" },
+          { text: "  ", tone: "muted" },
           { text: "f", tone: "key" },
           { text: ` ${t().keys.follow(autoScroll)}`, tone: autoScroll ? "active" : "muted" },
           { text: "  ", tone: "muted" },

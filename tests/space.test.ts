@@ -13,7 +13,7 @@ import type { CreationEvidence } from "../src/pikpak/ownership";
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "pikpak-space-test-")); const path = join(root, "db.sqlite"), store = new Store(path);
   store.ensureAccount("account"); const share = store.accept("account", "share", root, "reference"); const scan = store.claimScan("account", share.id)!;
-  const state = { limit: 100n, usage: 90n, delayed: false, lost: false, denied: false, quietDenied: false, quiet: [] as boolean[], deletions: [] as string[], requests: [] as number[], lingering: new Set<string>(), files: new Map<string, Record<string, unknown>>() };
+  const state = { limit: 100n, usage: 90n, delayed: false, lost: false, denied: false, quietDenied: false, quiet: [] as boolean[], deletions: [] as string[], requests: [] as number[], metadataReads: [] as string[], lingering: new Set<string>(), files: new Map<string, Record<string, unknown>>() };
   const add = (remoteId: string, completed: boolean, owned: boolean, size = 40n, completedAt = 1) => {
     const file = store.mergeFile(scan, { sourceId: `source-${remoteId}`, size, gcid: "a".repeat(40), relativePath: "synthetic" });
     const operation = store.beginOperation("account", file.id, "restore"); store.submitted("account", operation, `task-${remoteId}`);
@@ -50,6 +50,7 @@ async function fixture() {
       return {};
     }
     const id = route.split("/").at(-1)!;
+    state.metadataReads.push(id);
     const file = state.files.get(id); if (file) return file;
     throw new ProviderError("metadata", "file_not_found", 404);
   } };
@@ -301,5 +302,29 @@ test("批量释放：删除后仍可见的副本 30 秒后标为待核对，其�
     expect([...refused.values()]).toEqual([{ outcome: "denied", reason: "permission_denied" }, { outcome: "denied", reason: "permission_denied" }]);
     for (const item of denied) expect(f.store.copy("account", item.copyId).state).toBe("retained");
     expect(f.store.paused("account")).toBe(null);
+  } finally { await f.close(); }
+});
+
+test("自动回收：单遍核对候选，首份验证容量同步后将其余所需候选合并批量删除", async () => {
+  const f = await fixture();
+  try {
+    f.state.limit = 200n; f.state.usage = 190n; // free = 10，需回收 4 份 40n 才满足 needed = 160n
+    const c1 = f.add("c1", true, true, 40n, 1);
+    const c2 = f.add("c2", true, true, 40n, 2);
+    const c3 = f.add("c3", true, true, 40n, 3);
+    const c4 = f.add("c4", true, true, 40n, 4);
+    const c5 = f.add("c5", true, true, 40n, 5);
+    expect(await f.manager.ensure(160n)).toBe("ready");
+    // 首份探针 1 个，其余 3 份合并为一次 batchDelete（共 2 次删除请求）；第 5 份不触碰。
+    expect(f.state.requests).toEqual([1, 3]);
+    expect(f.state.deletions).toEqual(["c1", "c2", "c3", "c4"]);
+    expect(f.state.files.has("c5")).toBe(true);
+    // 每份候选仅在规划阶段核对一次，加上删除后 404 确认一次，不再出现规划/执行双遍核对。
+    for (const id of ["c1", "c2", "c3", "c4"]) {
+      expect(f.state.metadataReads.filter(x => x === id)).toHaveLength(2);
+    }
+    for (const item of [c1, c2, c3, c4]) expect(f.store.copy("account", item.copyId).state).toBe("deleted");
+    expect(f.store.copy("account", c5.copyId).state).toBe("retained");
+    expect(f.store.unresolved("account")).toEqual([]);
   } finally { await f.close(); }
 });

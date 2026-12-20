@@ -77,7 +77,7 @@ export class ChunkPlan {
   received(): bigint { let total = this.prefixBytes; for (const chunk of this.chunks.values()) total += chunk.received; return total; }
 }
 
-// 慢启动：第一个连接先作为探测，响应头核对通过后，每秒最多新增 1 个连接，直到当前上限。
+// 慢启动：第一个连接先作为探测，响应头核对通过后，按 rampMs 间隔逐步新增连接（默认 1000 ms，健康状态可缩短至 300 ms）。
 // 上限降低时在途连接继续传输，降到上限以下之前不补新连接。
 export class ConnectionGate {
   private probed = false;
@@ -85,7 +85,7 @@ export class ConnectionGate {
   private cooldownUntil = 0;
   current: number;
   // initial：从上一个文件降低后的并发开始（同一账号在本次运行内记住），不超过 target。
-  constructor(readonly target: number, private readonly now: () => number = Date.now, initial = target) {
+  constructor(readonly target: number, private readonly now: () => number = Date.now, initial = target, private readonly rampMs = 1000) {
     if (!Number.isInteger(target) || target < 1) throw Error("invalid-connections");
     this.current = Math.max(1, Math.min(target, Math.floor(initial)));
   }
@@ -93,12 +93,12 @@ export class ConnectionGate {
   confirmProbe(): void { this.probed = true; }
   // 冷却期内不发起新请求（限流处理，见决策 7）。
   coolDown(until: number): void { this.cooldownUntil = Math.max(this.cooldownUntil, until); }
-  waitMs(): number { return Math.max(0, this.cooldownUntil - this.now(), this.probed ? this.lastStart + 1000 - this.now() : 0); }
+  waitMs(): number { return Math.max(0, this.cooldownUntil - this.now(), this.probed ? this.lastStart + this.rampMs - this.now() : 0); }
   canStart(active: number, remaining: number): boolean {
     const limit = Math.min(this.current, remaining);
     if (active >= limit || this.now() < this.cooldownUntil) return false;
     if (active === 0) return true;
-    return this.probed && this.now() - this.lastStart >= 1000;
+    return this.probed && this.now() - this.lastStart >= this.rampMs;
   }
   started(): void { this.lastStart = this.now(); }
 }

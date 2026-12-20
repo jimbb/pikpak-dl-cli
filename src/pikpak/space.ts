@@ -55,38 +55,151 @@ export class SpaceManager {
       for (const operation of pending) if (!await this.reconcile(this.store.operation(this.drive.accountId, operation.id), needed, signal)) return "waiting_sync";
       quota = await this.drive.quota(signal); if (quota.free >= needed) return "ready";
     }
-    // 先验证有足够合法候选；不为一个仍无法容纳的文件徒劳删除。
+    // 单遍验证最旧合法候选并直接复用，避免二次远端 metadata 核对；容量不足时不徒劳删除。
     let available = quota.free;
+    const planned: ReclaimCandidate[] = [];
     for await (const candidate of this.candidates()) {
       if (signal?.aborted) throw signal.reason ?? Error("interrupted");
-      if (await this.verify(candidate, signal)) available += candidate.size;
+      if (await this.verify(candidate, signal)) {
+        planned.push(candidate);
+        available += candidate.size;
+      }
       if (available >= needed) break;
     }
     if (available < needed) return "waiting_space";
-    for await (const candidate of this.candidates()) {
+    // 先删除最旧一份并确认云盘容量正常反映；若同步延迟则立即停下返回 waiting_sync，不继续盲删其余候选。
+    const first = planned[0]!;
+    if (!await this.deleteSingle(first, quota, needed, signal)) return "waiting_sync";
+    quota = await this.drive.quota(signal);
+    if (quota.free >= needed) return "ready";
+    // 确认容量同步正常后，将剩余所需候选按每批最多 BATCH 个合并批量删除。
+    let index = 1;
+    while (index < planned.length) {
       if (signal?.aborted) throw signal.reason ?? Error("interrupted");
-      quota = await this.drive.quota(signal); if (quota.free >= needed) return "ready";
-      if (!await this.verify(candidate, signal)) continue;
-      const operationId = this.store.beginOperation(this.drive.accountId, candidate.fileId, "delete", {
-        copyId: candidate.id, freeBefore: quota.free.toString(), usageBefore: quota.usage.toString(), deadline: this.now() + 60000, sent: false, polls: 0,
-      });
-      try {
-        const result = await this.drive.api.request(this.drive.accountId, "/drive/v1/files:batchDelete", {
-          ...(signal ? { signal } : {}), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [candidate.remoteId] }),
-        }, () => {
-          if (!this.store.canReclaim(this.drive.accountId, candidate.id)) throw new AppError("needs_reconciliation", "space.cannot_reclaim");
-          this.store.transaction(() => { this.store.updateOperation(this.drive.accountId, operationId, { payload: { sent: true } }); this.store.copyState(this.drive.accountId, candidate.id, "deleting"); });
-        });
-        this.store.updateOperation(this.drive.accountId, operationId, { status: "submitted", payload: { outcome: "delete_accepted" }, ...(typeof result.task_id === "string" ? { taskId: result.task_id } : {}) });
-      } catch (error) {
-        const operation = this.store.operation(this.drive.accountId, operationId);
-        if (!operation.payload.sent) this.store.updateOperation(this.drive.accountId, operationId, { status: "confirmed", payload: { outcome: "not_submitted" } });
-        else this.store.updateOperation(this.drive.accountId, operationId, { status: "attention" });
-        throw error;
+      quota = await this.drive.quota(signal);
+      if (quota.free >= needed) return "ready";
+      const batch: ReclaimCandidate[] = [];
+      let projected = quota.free;
+      while (index < planned.length && batch.length < BATCH && projected < needed) {
+        const next = planned[index++]!;
+        if (!this.store.canReclaim(this.drive.accountId, next.id)) continue;
+        batch.push(next);
+        projected += next.size;
       }
-      if (!await this.reconcile(this.store.operation(this.drive.accountId, operationId), needed, signal)) return "waiting_sync";
+      if (!batch.length) continue;
+      if (!await this.deleteBatch(batch, quota, needed, signal)) return "waiting_sync";
     }
     return (await this.drive.quota(signal)).free >= needed ? "ready" : "waiting_space";
+  }
+  private async deleteSingle(candidate: ReclaimCandidate, quota: { free: bigint; usage: bigint }, needed: bigint, signal?: AbortSignal): Promise<boolean> {
+    const operationId = this.store.beginOperation(this.drive.accountId, candidate.fileId, "delete", {
+      copyId: candidate.id, freeBefore: quota.free.toString(), usageBefore: quota.usage.toString(), deadline: this.now() + 60000, sent: false, polls: 0,
+    });
+    try {
+      const result = await this.drive.api.request(this.drive.accountId, "/drive/v1/files:batchDelete", {
+        ...(signal ? { signal } : {}), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: [candidate.remoteId] }),
+      }, () => {
+        if (!this.store.canReclaim(this.drive.accountId, candidate.id)) throw new AppError("needs_reconciliation", "space.cannot_reclaim");
+        this.store.transaction(() => { this.store.updateOperation(this.drive.accountId, operationId, { payload: { sent: true } }); this.store.copyState(this.drive.accountId, candidate.id, "deleting"); });
+      });
+      this.store.updateOperation(this.drive.accountId, operationId, { status: "submitted", payload: { outcome: "delete_accepted" }, ...(typeof result.task_id === "string" ? { taskId: result.task_id } : {}) });
+    } catch (error) {
+      const operation = this.store.operation(this.drive.accountId, operationId);
+      if (!operation.payload.sent) this.store.updateOperation(this.drive.accountId, operationId, { status: "confirmed", payload: { outcome: "not_submitted" } });
+      else this.store.updateOperation(this.drive.accountId, operationId, { status: "attention" });
+      throw error;
+    }
+    return this.reconcile(this.store.operation(this.drive.accountId, operationId), needed, signal);
+  }
+  private async deleteBatch(batch: ReclaimCandidate[], quota: { free: bigint; usage: bigint }, needed: bigint, signal?: AbortSignal): Promise<boolean> {
+    if (batch.length === 1) return this.deleteSingle(batch[0]!, quota, needed, signal);
+    const account = this.drive.accountId;
+    const deadline = this.now() + 60000;
+    const operations = new Map<string, string>();
+    for (const candidate of batch) {
+      operations.set(candidate.id, this.store.beginOperation(account, candidate.fileId, "delete", {
+        copyId: candidate.id, freeBefore: quota.free.toString(), usageBefore: quota.usage.toString(), deadline, sent: false, polls: 0,
+      }));
+    }
+    let taskId: string | undefined;
+    try {
+      const result = await this.drive.api.request(account, "/drive/v1/files:batchDelete", {
+        ...(signal ? { signal } : {}), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids: batch.map(item => item.remoteId) }),
+      }, () => {
+        if (!batch.every(item => this.store.canReclaim(account, item.id))) throw new AppError("needs_reconciliation", "space.cannot_reclaim");
+        this.store.transaction(() => {
+          for (const item of batch) {
+            this.store.updateOperation(account, operations.get(item.id)!, { payload: { sent: true } });
+            this.store.copyState(account, item.id, "deleting");
+          }
+        });
+      });
+      if (typeof result.task_id === "string") taskId = result.task_id;
+      this.store.transaction(() => {
+        for (const item of batch) {
+          this.store.updateOperation(account, operations.get(item.id)!, { status: "submitted", payload: { outcome: "delete_accepted" }, ...(taskId ? { taskId } : {}) });
+        }
+      });
+    } catch (error) {
+      const sent = !!this.store.operation(account, operations.get(batch[0]!.id)!).payload.sent;
+      this.store.transaction(() => {
+        for (const item of batch) {
+          const opId = operations.get(item.id)!;
+          if (!sent) this.store.updateOperation(account, opId, { status: "confirmed", payload: { outcome: "not_submitted" } });
+          else this.store.updateOperation(account, opId, { status: "attention" });
+        }
+      });
+      throw error;
+    }
+    let polls = 0, pending = batch;
+    const batchBytes = batch.reduce((sum, item) => sum + item.size, 0n);
+    while (polls === 0 || (this.now() <= deadline && polls < 15)) {
+      if (signal?.aborted) throw signal.reason ?? Error("interrupted");
+      polls++;
+      if (taskId) {
+        const task = await this.drive.task(taskId, signal);
+        if (task.phase === "PHASE_TYPE_ERROR") break;
+        if (task.phase !== "PHASE_TYPE_COMPLETE") { await this.wait(5000, signal); continue; }
+      }
+      if (pending.length) {
+        const still: ReclaimCandidate[] = [];
+        let changed = false;
+        await limited(pending, PARALLEL, async item => {
+          try {
+            const actual = await this.drive.metadata(item.remoteId, signal);
+            if (!item.evidence || !unchangedOwnedCopy(item.evidence, actual)) {
+              this.store.copyState(account, item.id, "protected");
+              changed = true;
+              return;
+            }
+            still.push(item);
+          } catch (error) {
+            if (signal?.aborted) throw error;
+            if (!absent(error)) throw error;
+          }
+        });
+        pending = still;
+        if (changed) break;
+      }
+      if (!pending.length) {
+        const after = await this.drive.quota(signal);
+        if (after.free >= needed || after.usage <= quota.usage - batchBytes) {
+          this.store.transaction(() => {
+            for (const item of batch) {
+              this.store.copyState(account, item.id, "deleted");
+              this.store.updateOperation(account, operations.get(item.id)!, { status: "confirmed", payload: { outcome: "deleted" } });
+            }
+          });
+          return true;
+        }
+      }
+      if (this.now() > deadline || polls >= 15) break;
+      await this.wait(5000, signal);
+    }
+    this.store.transaction(() => {
+      for (const item of batch) this.store.updateOperation(account, operations.get(item.id)!, { status: "attention" });
+    });
+    return false;
   }
   // 手动释放（add-task-controls 决策 4、11）。调用者持有云端操作锁，自动回收不会同时删除同一份副本。
   // 一批副本：先并发核对（最多 4 个请求同时进行），再按每批最多 100 个 ID 一次删除；删除请求为静默模式，

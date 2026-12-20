@@ -71,7 +71,7 @@ function permissionSummary(account: AccountView | null): [string, Tone] {
   return missing.length ? [text.missing(permissionNames(missing)), "error"] : [text.complete, "done"];
 }
 
-export const SETTINGS_ITEMS = 7;
+export const SETTINGS_ITEMS = 8;
 function settingKeys(editing: boolean, selected: number): Array<[string, string]> {
   const key = t().keys;
   if (editing) return [["Enter", key.save], ["Esc", key.discard]];
@@ -81,13 +81,13 @@ function settingKeys(editing: boolean, selected: number): Array<[string, string]
 }
 // 受账号等级限制时说明实际生效值的原因。
 const tierReason = (tier: TuiSnapshot["activeFiles"]["tier"]) => tier === "free" ? t().settings.tierFree : t().settings.tierUnknown;
-export function SettingsPage({ account, outputRoot, clipboardOn, connections, activeFiles, existingFiles, language, selected, editing, draft, error, size, theme }: {
-  account: AccountView | null; outputRoot: string | null; clipboardOn: boolean; connections: number; activeFiles: TuiSnapshot["activeFiles"]; existingFiles: ExistingFileMode; language: LanguageSetting;
+export function SettingsPage({ account, outputRoot, clipboardOn, connections, activeFiles, existingFiles, language, autoRelease = false, selected, editing, draft, error, size, theme }: {
+  account: AccountView | null; outputRoot: string | null; clipboardOn: boolean; connections: number; activeFiles: TuiSnapshot["activeFiles"]; existingFiles: ExistingFileMode; language: LanguageSetting; autoRelease?: boolean;
   selected: number; editing: boolean; draft: string; error: string | null; size: Size; theme: Theme;
 }) {
   const text = t().settings;
   // 标签列（含与取值之间的两格）与说明的左边距：中文为 16 与 18。
-  const column = columnFor([text.account, text.output, text.clipboard, text.connections, text.activeFiles, text.existingFiles, text.language, text.about].map(label => `${label}  `), 16) + 2;
+  const column = columnFor([text.account, text.output, text.clipboard, text.connections, text.activeFiles, text.existingFiles, text.language, text.autoRelease, text.about].map(label => `${label}  `), 16) + 2;
   const item = (index: number, label: string, value: (on: boolean) => React.ReactNode, note: string) => {
     const on = selected === index;
     return (
@@ -105,8 +105,8 @@ export function SettingsPage({ account, outputRoot, clipboardOn, connections, ac
     <Box flexDirection="column" height={size.rows} paddingX={1}>
       <Title text={text.title} theme={theme} />
       <Rule width={size.columns - 2} theme={theme} />
-      {/* 六项各占两行，矮窗口中去掉项间空行，保证底部的关于信息与按键提示可见。 */}
-      <Box flexDirection="column" flexGrow={1} paddingTop={1} gap={size.rows >= 28 ? 1 : 0}>
+      {/* 八项各占两行，较矮窗口中去掉项间空行，保证底部的关于信息与按键提示可见。 */}
+      <Box flexDirection="column" flexGrow={1} paddingTop={1} gap={size.rows >= 31 ? 1 : 0}>
         {item(0, text.account, on => {
           const [member, memberTone] = membershipText(account), [permission, permissionTone] = permissionSummary(account);
           return <Text wrap="truncate-end">
@@ -138,6 +138,9 @@ export function SettingsPage({ account, outputRoot, clipboardOn, connections, ac
         {item(6, text.language, on => (
           <Text><Text {...theme.paint("key", on)}>◀ </Text><Text {...theme.paint("strong", on)} bold>{languageName(language)}</Text><Text {...theme.paint("key", on)}> ▶</Text></Text>
         ), text.languageNote)}
+        {item(7, text.autoRelease, on => (
+          <Text><Text {...theme.paint("key", on)}>◀ </Text><Text {...theme.paint(autoRelease ? "done" : "muted", on)} bold={autoRelease}>{autoRelease ? text.on : text.off}</Text><Text {...theme.paint("key", on)}> ▶</Text></Text>
+        ), text.autoReleaseNote)}
         {error && <Text {...theme.paint("error")}>✗ {error}</Text>}
         <Box flexGrow={1} />
         <Box>

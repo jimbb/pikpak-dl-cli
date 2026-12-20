@@ -745,3 +745,49 @@ test("大分享滚动时顶部始终吸顶分享标题与实时计数，关闭�
   expect(frame()).toContain("f 跟随:关");
   expect(listFirstLine()).toContain("「大文件夹B」  12/20 完成 · 1 下载中 · 7 排队");
 });
+
+test("分享行显示剩余体积与预计时间；v 循环筛选、e 跳转失败项、设置页切换自动释放云端副本", async () => {
+  const controller = new FakeController();
+  const { frame, press } = mount(controller, { columns: 110, rows: 24 }); await settle();
+  const text = frame();
+  // 「某某合集」剩余 214 MB + 380 MB = 594 MB，当前速度 2.7 MB/s -> 约 3分40秒；已完成的「另一个分享」不显示剩余。
+  const s1Line = text.split("\n").find(line => line.includes("「某某合集」")) ?? "";
+  expect(s1Line).toContain("剩余 594 MB ~3分40秒");
+  const s3Line = text.split("\n").find(line => line.includes("「另一个分享」")) ?? "";
+  expect(s3Line).not.toContain("剩余");
+
+  // v 第一次切换为未完成：隐藏已完成文件 episode01.mkv 与已完成分享，保留 1/3 完成汇总。
+  expect(text).toContain("v 全部");
+  await press("v");
+  expect(frame()).toContain("v 未完成");
+  expect(frame()).not.toContain("「另一个分享」");
+  expect(frame().split("\n").filter(line => line.includes("episode01.mkv") && !line.includes("校验通过"))).toEqual([]);
+  expect(frame()).toContain("「某某合集」  1/3 完成");
+
+  // v 第二次切换为失败：只保留有失败/等待任务的「纪录片合集」；第三次恢复全部。
+  await press("v");
+  expect(frame()).toContain("v 失败");
+  expect(frame()).not.toContain("「某某合集」");
+  expect(frame()).toContain("「纪录片合集」");
+  await press("v");
+  expect(frame()).toContain("v 全部");
+  expect(frame()).toContain("「另一个分享」");
+
+  // e 直接跳转到失败项并暂停自动跟随；全部无失败项时在事件区提示。
+  await press("e");
+  expect(frame()).toContain("f 跟随:关");
+  expect(frame().split("\n").find(line => line.includes(">"))).toContain("第一季");
+  controller.update({ files: { ...controller.snapshot().files, s_2: [] } }); await settle();
+  await press("e");
+  expect(controller.notes.at(-1)?.text).toBe("没有失败或需要处理的任务");
+
+  // 设置页第 8 项（索引 7）：24 行高下完整显示，按 → 切换自动释放云端副本。
+  await press("s");
+  for (let i = 0; i < 7; i++) await press(keys.down);
+  expect(frame()).toMatch(/> 自动释放副本\s+◀ ○ 关 ▶/);
+  expect(frame()).toContain("关于");
+  await press(keys.right);
+  expect(controller.commands.at(-1)).toEqual({ kind: "setAutoRelease", enabled: true });
+  controller.update({ autoRelease: true }); await settle();
+  expect(frame()).toMatch(/> 自动释放副本\s+◀ ● 开 ▶/);
+});

@@ -50,22 +50,26 @@ export async function scanShare(store: Store, secrets: SecretStore, api: Pick<Pi
         const data = await api.request(scan.accountId, `/drive/v1/share/detail?${parameters}`, init);
         interrupted(); requireShareAccess(data);
         if (!Array.isArray(data.files)) throw new ShareScanError("invalid_metadata");
-        for (const [index, raw] of data.files.entries()) {
-          if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ShareScanError("invalid_metadata");
-          const file = raw as Record<string, unknown>;
-          if (!validId(file.id)) { store.scanIssue(scan, `invalid-entry-${directory.remoteId}-${index}`, "invalid_metadata"); continue; }
-          if (typeof file.name !== "string") { store.scanIssue(scan, file.id, "invalid_name"); continue; }
-          const path = [...directory.path, { id: file.id, name: file.name }];
-          if (file.kind === "drive#folder") store.queueDirectory(scan, file.id, path);
-          else if (file.kind === "drive#file") {
-            const size = fileSize(file.size);
-            if (size === null || typeof file.hash !== "string" || !/^[a-f0-9]{40}$/i.test(file.hash)) {
-              store.scanIssue(scan, file.id, "unverifiable_version"); continue;
-            }
-            store.mergeFile(scan, { sourceId: file.id, gcid: file.hash.toLowerCase(), size, relativePath: JSON.stringify(path) });
-          } else store.scanIssue(scan, file.id, "unsupported_entry");
-        }
         if (data.next_page_token !== undefined && typeof data.next_page_token !== "string") throw new ShareScanError("invalid_metadata");
+        // 单页最多 100 条远端条目合并在一次同步事务中入库，避免大目录扫描时每文件单独 fsync。
+        const currentDirectory = directory;
+        store.transaction(() => {
+          for (const [index, raw] of (data.files as unknown[]).entries()) {
+            if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ShareScanError("invalid_metadata");
+            const file = raw as Record<string, unknown>;
+            if (!validId(file.id)) { store.scanIssue(scan, `invalid-entry-${currentDirectory.remoteId}-${index}`, "invalid_metadata"); continue; }
+            if (typeof file.name !== "string") { store.scanIssue(scan, file.id, "invalid_name"); continue; }
+            const path = [...currentDirectory.path, { id: file.id, name: file.name }];
+            if (file.kind === "drive#folder") store.queueDirectory(scan, file.id, path);
+            else if (file.kind === "drive#file") {
+              const size = fileSize(file.size);
+              if (size === null || typeof file.hash !== "string" || !/^[a-f0-9]{40}$/i.test(file.hash)) {
+                store.scanIssue(scan, file.id, "unverifiable_version"); continue;
+              }
+              store.mergeFile(scan, { sourceId: file.id, gcid: file.hash.toLowerCase(), size, relativePath: JSON.stringify(path) });
+            } else store.scanIssue(scan, file.id, "unsupported_entry");
+          }
+        });
         page = typeof data.next_page_token === "string" ? data.next_page_token : "";
       } while (page);
       store.finishDirectory(scan, directory.remoteId);

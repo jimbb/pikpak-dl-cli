@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { Text, useInput, usePaste, useWindowSize } from "ink";
 import type { TuiController } from "./controller";
 import { createTheme, type Theme } from "./theme";
-import { buildRows, explain, followTargetKey, listViewport, needsPassCode, nextIncompleteKey, selectable, type Row } from "./view-model";
-import { MainPanel, MIN_COLUMNS, MIN_ROWS, panelLayout, type Size } from "./main-panel";
+import { buildRows, explain, followTargetKey, listViewport, needsPassCode, nextAttentionTarget, nextIncompleteKey, selectable, TASK_FILTERS, type Row, type TaskFilter } from "./view-model";
+import { MainPanel, MIN_COLUMNS, MIN_ROWS, panelLayout, type FileProgressMeta, type Size } from "./main-panel";
 import { AccountPage, CONFIRM_LINES, ConfirmDialog, DetailPage, PASS_CODE_LINES, PASTE_BOX_LINES, PassCodeBox, PasteBox, SETTINGS_ITEMS, SettingsPage } from "./pages";
 import { MAX_CONNECTIONS } from "../download/connections";
 import { MAX_ACTIVE_FILES } from "../runtime/active-files";
@@ -39,14 +39,25 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   const [draft, setDraft] = useState("");
   const [pasteMessage, setPasteMessage] = useState<string | null>(null);
   const [setting, setSetting] = useState({ selected: 0, editing: false, error: null as string | null });
-  // 事件区展开与自动跟随状态只在本次界面中保存；自动跟随默认开启，手动滚动时暂停。
+  // 事件区展开、自动跟随与列表筛选状态只在本次界面中保存；自动跟随默认开启，手动滚动时暂停。
   const [logExpanded, setLogExpanded] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [filter, setFilter] = useState<TaskFilter>("all");
 
   const rows = useMemo(
-    () => buildRows({ shares: snapshot.shares, files: snapshot.files, expanded, userPaused: snapshot.userPaused, missing: snapshot.localMissing, releasing: snapshot.releasing }),
-    [snapshot.shares, snapshot.files, expanded, snapshot.userPaused, snapshot.localMissing, snapshot.releasing],
+    () => buildRows({ shares: snapshot.shares, files: snapshot.files, expanded, userPaused: snapshot.userPaused, missing: snapshot.localMissing, releasing: snapshot.releasing, filter }),
+    [snapshot.shares, snapshot.files, expanded, snapshot.userPaused, snapshot.localMissing, snapshot.releasing, filter],
   );
+  // 供分享行实时计算剩余字节与速度（只在 snapshot.files 变化时重建，不随进度 tick 重算）。
+  const fileMeta = useMemo(() => {
+    const map = new Map<string, FileProgressMeta>();
+    for (const [shareId, list] of Object.entries(snapshot.files)) {
+      for (const file of list) {
+        if (file.state !== "completed" && !file.cancelled) map.set(file.id, { shareId, checkpoint: file.checkpoint, size: file.size });
+      }
+    }
+    return map;
+  }, [snapshot.files]);
   // 记忆化索引映射：方向键滚动时 O(1) 定位选中行，避免全表线性扫描。
   const { keyToIndex, firstFileIndex, firstSelectableIndex } = useMemo(() => {
     const map = new Map<string, number>();
@@ -193,6 +204,21 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     } else if (input === "P") void run(anyPaused ? { kind: "startAll" } : { kind: "pauseQueue" });
     else if (input === "o") void open(row);
     else if (input === "a") { setDraft(""); setPasteMessage(null); setScreen({ kind: "paste" }); }
+    else if (input === "v") {
+      setFilter(value => TASK_FILTERS[(TASK_FILTERS.indexOf(value) + 1) % TASK_FILTERS.length]!);
+    }
+    else if (input === "e") {
+      const target = nextAttentionTarget(snapshot.shares, snapshot.files, row?.key ?? selectedKey);
+      if (!target) {
+        controller.note({ icon: "●", tone: "muted", text: t().events.noAttention });
+      } else {
+        if (autoScroll) setAutoScroll(false);
+        if (target.expandShareId && expanded[target.expandShareId] === false) {
+          setExpanded(value => ({ ...value, [target.expandShareId!]: true }));
+        }
+        setSelectedKey(target.key);
+      }
+    }
     else if (input === "f") {
       if (autoScroll) setAutoScroll(false);
       else {
@@ -297,6 +323,8 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
       // 语言在跟随系统、简体中文、English、日本語之间循环。
       const index = LANGUAGE_SETTINGS.indexOf(snapshot.language), step = key.rightArrow ? 1 : LANGUAGE_SETTINGS.length - 1;
       void run({ kind: "setLanguage", language: LANGUAGE_SETTINGS[(index + step) % LANGUAGE_SETTINGS.length]! });
+    } else if (setting.selected === 7 && (key.leftArrow || key.rightArrow || key.return || input === " ")) {
+      void run({ kind: "setAutoRelease", enabled: !snapshot.autoRelease });
     }
   }, { isActive: screen.kind === "settings" });
 
@@ -320,7 +348,7 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
   }
   if (screen.kind === "account") return <AccountPage account={snapshot.account} quota={snapshot.quota} confirming={screen.confirming} size={size} theme={theme} />;
   if (screen.kind === "settings") {
-    return <SettingsPage account={snapshot.account} outputRoot={snapshot.outputRoot} clipboardOn={snapshot.clipboard !== "off"} connections={snapshot.connections} activeFiles={snapshot.activeFiles} existingFiles={snapshot.existingFiles} language={snapshot.language} selected={setting.selected} editing={setting.editing}
+    return <SettingsPage account={snapshot.account} outputRoot={snapshot.outputRoot} clipboardOn={snapshot.clipboard !== "off"} connections={snapshot.connections} activeFiles={snapshot.activeFiles} existingFiles={snapshot.existingFiles} language={snapshot.language} autoRelease={snapshot.autoRelease} selected={setting.selected} editing={setting.editing}
       draft={draft} error={setting.error} size={size} theme={theme} />;
   }
   const key = t().keys, dialog = t().dialogs;
@@ -340,5 +368,5 @@ export function TuiApp({ controller, theme = createTheme(), size: fixedSize, onA
     : screen.kind === "paste" ? <PasteBox draft={draft} preview={controller.preview(draft)} outputRoot={snapshot.outputRoot} message={pasteMessage} theme={theme} width={size.columns - 4} />
     : undefined;
   return <MainPanel snapshot={snapshot} rows={rows} selected={selected} offset={viewport.offset} pinned={viewport.pinned} size={size} theme={theme} overlay={overlay} overlayLines={overlayLines} logExpanded={logExpanded}
-    autoScroll={autoScroll} logHint={screen.kind === "main"} keys={keys} />;
+    autoScroll={autoScroll} filter={filter} fileMeta={fileMeta} logHint={screen.kind === "main"} keys={keys} />;
 }

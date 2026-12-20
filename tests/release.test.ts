@@ -7,6 +7,7 @@ import { systemFiles } from "../src/platform/file-system";
 import { Drive } from "../src/pikpak/drive";
 import type { PikpakClient } from "../src/pikpak/client";
 import { Engine, type RuntimeEvent } from "../src/runtime/engine";
+import { configuredAutoRelease, parseAutoRelease, saveAutoRelease } from "../src/runtime/auto-release";
 import type { LocalFileSystem } from "../src/platform/files";
 import { advance, engineFixture } from "./fixtures/engine";
 
@@ -354,4 +355,31 @@ test.if(nativeFiles)("直接删除未转存的分享与未完成文件：不需�
     expect(await Bun.file(temp).exists()).toBe(false);
     expect(partial.store.shareViews("account")).toEqual([]);
   } finally { await p.engine.stopActive(); await partial.close(); }
+});
+
+test.if(nativeFiles)("交付后自动释放云端副本（auto_release）：仅删除云端副本，保留已完成任务记录与本地文件", async () => {
+  const f = await engineFixture(localFiles(), 2); f.state.limit = 1000n;
+  const { engine, events } = engineFor(f);
+  try {
+    expect(configuredAutoRelease(f.store)).toBe(false);
+    expect(parseAutoRelease("on")).toBe(true); expect(parseAutoRelease("off")).toBe(false); expect(parseAutoRelease("maybe")).toBeNull();
+    const signal = new AbortController().signal;
+    await engine.scan(signal);
+    const [first] = f.store.fileViews("account", f.share.id);
+    await engine.step(signal);
+    expect(f.store.file("account", first!.id).state).toBe("completed");
+    // 关闭状态下自动释放不动作，云端副本保留。
+    engine.autoRelease(signal); await engine.settleReleases();
+    expect(f.state.deleted).toEqual([]);
+    expect(f.store.copyForFile("account", first!.id)?.state).toBe("retained");
+    // 开启 auto_release 后后台自动释放已完成副本，但保留任务记录与本地交付文件。
+    expect(saveAutoRelease(f.store, true)).toBe(true);
+    engine.autoRelease(signal); await engine.settleReleases();
+    expect(f.state.deleted).toEqual(["copy-1"]);
+    expect(f.store.file("account", first!.id).state).toBe("completed");
+    expect(f.store.copyForFile("account", first!.id)).toBeNull();
+    expect(f.store.fileViews("account", f.share.id)).toHaveLength(2);
+    expect(events.some(event => event.type === "copy_released" && event.id === first!.id && event.reason === undefined)).toBe(true);
+    expect(existsSync(f.store.delivery("account", first!.id)!.targetPath)).toBe(true);
+  } finally { await f.close(); }
 });

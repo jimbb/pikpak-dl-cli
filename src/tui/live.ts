@@ -14,6 +14,7 @@ import { configuredActiveFiles } from "../runtime/active-files";
 import { tierCap, type Tier } from "../pikpak/tier";
 import { configuredLanguage } from "../i18n/language";
 import { configuredExistingFiles } from "../download/existing-files";
+import { configuredAutoRelease } from "../runtime/auto-release";
 import { t } from "../i18n";
 
 export type LiveOptions = {
@@ -34,7 +35,7 @@ const quotaEvents = new Set(["downloading", "completed", "waiting_space", "copy_
 const pathExists = (path: string): Promise<boolean | null> =>
   stat(path).then(() => true, (error: { code?: string }) => error.code === "ENOENT" || error.code === "ENOTDIR" ? false : null);
 
-type DbSlice = Pick<TuiSnapshot, "shares" | "files" | "userPaused" | "systemPause" | "outputRoot" | "connections" | "activeFiles" | "language" | "existingFiles">;
+type DbSlice = Pick<TuiSnapshot, "shares" | "files" | "userPaused" | "systemPause" | "outputRoot" | "connections" | "activeFiles" | "language" | "existingFiles" | "autoRelease">;
 
 // 真实控制器：仅在节流窗口真正刷出时才构建快照；纯进度与内存状态变化复用缓存的任务库视图，无写入时不重查 SQLite。
 export class LiveController implements TuiController {
@@ -197,6 +198,7 @@ export class LiveController implements TuiController {
       activeFiles,
       language: configuredLanguage(store),
       existingFiles: configuredExistingFiles(store),
+      autoRelease: configuredAutoRelease(store),
     };
     return this.dbCache;
   }

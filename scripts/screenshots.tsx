@@ -93,6 +93,7 @@ function showcase(): TuiSnapshot {
     // 写明语言而不是跟随系统：截图不随生成机器的系统语言变化。
     language: locale(),
     existingFiles: "rename",
+    autoRelease: false,
   };
 }
 class ShowcaseController extends FakeController {

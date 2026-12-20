@@ -9,6 +9,7 @@ import { pollClipboard, type Clipboard } from "../intake/clipboard";
 import type { Engine, ReleasePreview, RuntimeEvent } from "./engine";
 import { saveConnections } from "../download/connections";
 import { saveActiveFiles } from "./active-files";
+import { saveAutoRelease } from "./auto-release";
 import { saveLanguage } from "../i18n/language";
 import { saveExistingFiles, type ExistingFileMode } from "../download/existing-files";
 import { describeErrorForLog, type RuntimeLogger } from "./logger";
@@ -18,13 +19,13 @@ export type SessionCommand =
   | { kind: "pauseQueue" } | { kind: "resumeQueue" }
   | { kind: "submitText"; text: string } | { kind: "setPassCode"; id: string; passCode: string } | { kind: "setOutputRoot"; path: string }
   | { kind: "setClipboardWatch"; enabled: boolean } | { kind: "setDownloadConnections"; count: number } | { kind: "setActiveFiles"; count: number }
-  | { kind: "setLanguage"; language: string } | { kind: "setExistingFiles"; mode: ExistingFileMode }
+  | { kind: "setLanguage"; language: string } | { kind: "setExistingFiles"; mode: ExistingFileMode } | { kind: "setAutoRelease"; enabled: boolean }
   | { kind: "pauseTask"; id: string } | { kind: "resumeTask"; id: string } | { kind: "startAll" } | { kind: "releaseCopy"; id: string } | { kind: "releaseAll" };
 export type CommandResult = { ok: true; ids: string[]; issues: string[] } | { ok: false; reason: string };
 // stopActive / isPooled 对应下载池（add-concurrent-file-downloads）；只有串行执行器的测试替身可以不提供。
 // scan 对应独立的扫描循环（scan-shares-on-intake）；不提供时会话不扫描。presave 对应预先转存循环（presave-on-intake）；不提供时只在下载前转存。
 export type SessionEngine = Pick<Engine, "step" | "resumeLocalPause" | "resumeTrafficPause" | "reconcile" | "blockPersistence" | "subscribe">
-  & Partial<Pick<Engine, "scan" | "presave" | "stopActive" | "isPooled" | "isStepping" | "releasable" | "release" | "settleReleases" | "releasingFiles" | "releasingShareIds" | "beginShareRemoval" | "endShareRemoval">>;
+  & Partial<Pick<Engine, "scan" | "presave" | "stopActive" | "isPooled" | "isStepping" | "releasable" | "release" | "autoRelease" | "settleReleases" | "releasingFiles" | "releasingShareIds" | "beginShareRemoval" | "endShareRemoval">>;
 type Pending = { command: SessionCommand; resolve: (result: CommandResult) => void };
 // 扫描循环当前的扫描：shareId 由 scanning 事件填入。
 type CurrentScan = { shareId: string | null; controller: AbortController; done: Promise<boolean> };
@@ -89,7 +90,9 @@ export class RuntimeSession {
     // 下载池空出名额时唤醒空闲等待，下一个文件尽快开始。
     // 手动释放结束后，被排除的文件可以重新调度。
     const unsubscribe = this.engine.subscribe(event => {
-      this.track(event); this.emit(event); if (event.type === "released" || event.type === "release_finished") this.wake();
+      this.track(event); this.emit(event);
+      if (event.type === "completed") this.engine.autoRelease?.(combined);
+      if (event.type === "released" || event.type === "release_finished") this.wake();
     });
     const watching = this.watching();
     if (watching) this.startIntake();
@@ -100,7 +103,8 @@ export class RuntimeSession {
       await this.engine.resumeLocalPause(combined);
       await this.engine.resumeTrafficPause(combined);
       if (!this.store.paused(this.accountId)) await this.engine.reconcile(combined, () => this.drain());
-      // 启动核对之后才开始预先转存：结果未知的转存先由核对处理。
+      // 启动核对之后才开始预先转存与自动清理已完成副本：结果未知的转存先由核对处理。
+      this.engine.autoRelease?.(combined);
       presaving = this.presaveLoop(combined);
       while (!combined.aborted) {
         await this.drain();
@@ -232,6 +236,10 @@ export class RuntimeSession {
       // 先保存并切换语言，再发出命令事件，事件区的确认文字已经是新语言（add-multilingual-ui 决策 3）。
       else if (command.kind === "setLanguage") saveLanguage(this.store, command.language);
       else if (command.kind === "setExistingFiles") saveExistingFiles(this.store, command.mode);
+      else if (command.kind === "setAutoRelease") {
+        const enabled = saveAutoRelease(this.store, command.enabled);
+        if (enabled && this.running) this.engine.autoRelease?.(this.running);
+      }
       else if (command.kind === "setClipboardWatch") {
         this.store.setConfig("clipboard_watch", command.enabled ? "1" : "0");
         if (!command.enabled) await this.stopIntake(); else if (this.running) this.startIntake();
@@ -247,7 +255,7 @@ export class RuntimeSession {
       }
       // 只删除记录（云盘中已没有副本）时，事件用 size 携带要删除的记录数。
       this.emit({ type: "command", reason: command.kind, ...id, ...(count === undefined ? {} : { count }), ...(records === undefined ? {} : { size: BigInt(records) }),
-        ...(command.kind === "setExistingFiles" ? { mode: command.mode } : {}) });
+        ...(command.kind === "setExistingFiles" ? { mode: command.mode } : command.kind === "setAutoRelease" ? { mode: command.enabled ? "on" : "off" } : {}) });
       return result;
     } catch (error) {
       const reason = error instanceof AppError ? error.code : "operation_failed";

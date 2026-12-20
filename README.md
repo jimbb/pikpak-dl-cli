@@ -143,6 +143,8 @@ xattr -d com.apple.quarantine ./pikpak-dl-cli-darwin-arm64
 | `x` / `X` | 释放选中项的云端副本，或删除无副本的任务（含尚未转存的未完成任务）；释放全部已完成与已取消任务的云端副本（都需确认） |
 | `o` | 打开下载目录 |
 | `a` | 粘贴分享文本 |
+| `v` | 切换列表筛选：全部 / 未完成 / 失败与等待（保留分享汇总计数） |
+| `e` | 跳到下一条失败、需核对或扫描失败的任务（自动展开折叠分享） |
 | `f` | 切换自动跟随当前活动任务（默认开启，手动滚动时暂停；重新开启立即跳至活动项） |
 | `l` | 展开或收起事件区 |
 | `s` | 设置 |
@@ -185,6 +187,7 @@ xattr -d com.apple.quarantine ./pikpak-dl-cli-darwin-arm64
 - **同时下载文件数**：1–5，默认 1；会员最多 5 个，免费账号只能 1 个。
 - **同名文件**：下载前遇到已有同名文件时用 ←→ 选择保留两份（默认）、大小相同跳过或校验相同跳过（比较大小与 GCID）；不一致时保留两份。
 - **语言**：用 ←→ 在跟随系统、简体中文、English、日本語之间切换，界面立即改用新语言。
+- **自动释放副本**：开启后文件完成本地校验交付即在后台自动删除云端副本，保留已完成任务记录与本地文件；关闭时仅在云盘空间不足时按需回收。
 
 <p align="center">
   <img src="docs/images/settings.svg" alt="设置：下载目录、剪贴板监听、连接数、同时下载文件数与语言" width="820">
@@ -211,6 +214,7 @@ xattr -d com.apple.quarantine ./pikpak-dl-cli-darwin-arm64
 .\pikpak-dl-cli-windows-x64.exe config --files 3
 .\pikpak-dl-cli-windows-x64.exe config --language en         # 界面语言：auto、zh-CN、en、ja
 .\pikpak-dl-cli-windows-x64.exe config --existing skip-checksum  # 同名文件：rename、skip-size、skip-checksum
+.\pikpak-dl-cli-windows-x64.exe config --auto-release on         # 交付完成后自动释放云端副本：on、off
 .\pikpak-dl-cli-windows-x64.exe logout                      # 清除令牌，保留任务
 ```
 

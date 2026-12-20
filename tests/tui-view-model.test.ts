@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileStates, type FileState } from "../src/state/model";
 import type { FileView, ShareView } from "../src/state/store";
-import { buildRows, describeEvent, explain, fileLocation, fileLook, followTargetKey, knownReasons, listViewport, nextIncompleteKey, pauseExplanation, scrollOffset, locationMark, selectable, shareCounts, shareLocation, shareScanning, type ListRow } from "../src/tui/view-model";
+import { buildRows, describeEvent, explain, fileLocation, fileLook, followTargetKey, knownReasons, listViewport, nextAttentionTarget, nextIncompleteKey, pauseExplanation, scrollOffset, locationMark, selectable, shareCounts, shareLocation, shareScanning, type ListRow } from "../src/tui/view-model";
 
 const summary = (status: string, total: number, completed: number) => ({ status, total, completed, cancelled: 0, failed: 0, waiting: 0, active: total - completed, reason: null });
 const share = (id: string, status: string, total: number, completed: number): ShareView =>
@@ -235,4 +235,32 @@ test("shareScanning：已取消或已暂停的分享不视为扫描中", () => {
   expect(shareScanning({ scanStatus: "active", cancelled: true, paused: false })).toBe(false);
   expect(shareScanning({ scanStatus: "active", cancelled: false, paused: true })).toBe(false);
   expect(shareScanning({ scanStatus: "complete", cancelled: false, paused: false })).toBe(false);
+});
+
+test("剩余体积、列表筛选（open/failed）与 nextAttentionTarget 失败项跳转", () => {
+  const s1 = share("s_1", "partial", 3, 1);
+  const s2 = share("s_2", "completed", 1, 1);
+  const s3 = { ...share("s_3", "partial", 0, 0), scanStatus: "failed" as const, lastError: "share_unavailable" };
+  const files = {
+    s_1: [file("a", "completed", { size: 500n }), file("b", "downloading", { size: 400n, checkpoint: 150n }), file("c", "failed", { size: 300n })],
+    s_2: [file("d", "completed", { size: 200n })],
+    s_3: [],
+  };
+  // remainingBytes 扣除已完成项与断点，保留未完成待下载字节。
+  expect(shareCounts(files.s_1, false).remainingBytes).toBe(550n);
+  expect(shareCounts(files.s_2, false).remainingBytes).toBe(0n);
+  // open 筛选隐藏已完成文件与已完成分享，同时在分享行保留真实总计（1/3 完成）。
+  const openRows = buildRows({ shares: [s1, s2, s3], files, expanded: {}, userPaused: false, filter: "open" });
+  expect(openRows.map(r => r.key)).toEqual(["g:/out", "s:s_1", "f:b", "f:c", "s:s_3"]);
+  const s1Row = openRows.find(r => r.key === "s:s_1");
+  expect(s1Row?.kind === "share" && s1Row.counts.completed === 1 && s1Row.counts.total === 3).toBe(true);
+  // failed 筛选仅显示失败/等待文件与扫描失败分享。
+  const failedRows = buildRows({ shares: [s1, s2, s3], files, expanded: {}, userPaused: false, filter: "failed" });
+  expect(failedRows.map(r => r.key)).toEqual(["g:/out", "s:s_1", "f:c", "s:s_3"]);
+  // nextAttentionTarget 按顺序在失败文件与扫描失败分享间循环并支持回绕。
+  expect(nextAttentionTarget([s1, s2, s3], files, "f:a")).toEqual({ key: "f:c", expandShareId: "s_1" });
+  expect(nextAttentionTarget([s1, s2, s3], files, "f:c")).toEqual({ key: "s:s_3" });
+  expect(nextAttentionTarget([s1, s2, s3], files, "s:s_3")).toEqual({ key: "f:c", expandShareId: "s_1" });
+  expect(nextAttentionTarget([s2], { s_2: files.s_2 }, null)).toBeNull();
+  expect(describeEvent({ type: "command", reason: "setAutoRelease", mode: "on" }, { share: () => null, file: () => null })?.text).toBe("已开启交付后自动释放云端副本");
 });
